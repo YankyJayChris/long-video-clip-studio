@@ -1,0 +1,306 @@
+"""Propose standalone clips from a transcribed long video.
+
+Usage:
+  python plan_topics.py WORK --count 5 --min-duration 180 --max-duration 300 \
+      [--keywords "value,money,goals"] [--topics topics.json] [--style warm-canvas]
+"""
+import argparse
+import json
+import os
+import re
+
+STOP = set("""a an the and or but if then than so of to in on at for from with by about
+into over after before is are was were be been being it its this that these those
+i you he she they we me him her them us my your his their our not no do does did
+have has had will would can could should may might must as just also very really
+there here what when where why how who which all any some more most much many own
+same such only too now get got go going one two three up down out off again further
+""".split())
+
+STYLE_HINTS = {
+    "money": "data-story", "finance": "data-story", "invest": "data-story",
+    "goal": "pop-info", "success": "pop-info", "habit": "pop-info",
+    "mindset": "clean-tech", "philosophy": "clean-tech",
+    "motivation": "creator-motion-graphics", "why not": "creator-motion-graphics",
+    "personal": "warm-canvas", "learn": "warm-canvas",
+}
+
+GRAPHIC_TYPES = [
+    "ladder", "split", "donut", "graph", "curve", "flow", "sail", "bars", "tabs", "kinetic",
+    "lower_third", "callout", "stat", "quote", "checklist", "timeline", "pyramid", "funnel",
+    "cycle", "matrix", "compare", "map_path", "podcast_split", "logo_bug", "crawler",
+    "bubble_idea", "pop_info", "wave", "number_card",
+    "creator_kinetic", "creator_counter", "creator_mockup", "creator_wrong", "creator_takeaway",
+    "channel_intro", "channel_outro", "pop_speech",
+]
+
+GRAPHIC_HINTS = [
+    (("70", "30", "percent", "cent", "allocate", "budget", "split"), "donut"),
+    (("compound", "interest", "lender", "borrow", "passive", "grow"), "curve"),
+    (("wage", "profit", "salary", "income", "revenue"), "graph"),
+    (("poor", "rich", "philosophy", "spend", "invest"), "flow"),
+    (("goal", "millionaire", "discipline", "skill", "habit"), "bars"),
+    (("book", "journal", "learn", "observe", "experience", "read"), "tabs"),
+    (("wind", "sail", "easier", "responsibility", "direction"), "sail"),
+    (("value", "marketplace", "hour", "paid", "price"), "ladder"),
+    (("why not", "impossible", " believe", "now"), "kinetic"),
+    (("quote", "said", "remember", "words"), "quote"),
+    (("number", "million", "billion", "percent", "times", "stat"), "stat"),
+    (("first", "then", "next", "finally", "steps"), "checklist"),
+    (("history", "timeline", "years", "journey", "before after"), "timeline"),
+    (("base", "foundation", "levels", "stage"), "pyramid"),
+    (("filter", "narrow", "funnel", "lead", "customer"), "funnel"),
+    (("loop", "repeat", "cycle", "again", "daily"), "cycle"),
+    (("urgent", "important", "matrix", "priority"), "matrix"),
+    (("versus", "compare", "better", "either", "options"), "compare"),
+    (("map", "path", "route", "destination", "journey"), "map_path"),
+    (("podcast", "guest", "host", "interview", "conversation"), "podcast_split"),
+    (("logo", "brand", "channel", "intro card"), "logo_bug"),
+    (("scroll", "ticker", "headline", "news", "caption strip"), "crawler"),
+    (("idea", "bubble", "thought", "mascot", " cartoon"), "bubble_idea"),
+    (("illustrated", "scene", "cosy", "explainer", "character"), "pop_info"),
+    (("sound", "wave", "audio", "music"), "wave"),
+    (("lower third", "name", "title card"), "lower_third"),
+    (("wrong", "mistake", "stop", "never", "dont", "avoid"), "creator_wrong"),
+    (("big", "huge", "number", "million", "percent", "rolling", "counter"), "creator_counter"),
+    (("website", "app", "dashboard", "browser", "phone", "mockup"), "creator_mockup"),
+    (("takeaway", "remember", "conclusion", "start today", "final"), "creator_takeaway"),
+    (("creator", "kinetic", "slam", "hard truth", "no more", "stop saying"), "creator_kinetic"),
+    (("question", "ask", "wonder", "why", "how"), "pop_speech"),
+]
+
+
+def words_norm(words):
+    return [(w["w"].lower().translate(str.maketrans("", "", ",.;:!?\"'()[]")), w) for w in words]
+
+
+def keyword_scores(tokens, keywords):
+    wanted = [k.lower() for k in keywords]
+    scores = {}
+    for k in wanted:
+        scores[k] = sum(1 for t in tokens if k in t)
+    return scores
+
+
+def top_terms(tokens, extra=None, n=6):
+    freq = {}
+    for t in tokens:
+        if len(t) > 2 and t not in STOP and not t.isdigit():
+            freq[t] = freq.get(t, 0) + 1
+    for k in (extra or []):
+        k = k.lower()
+        if k in freq:
+            freq[k] += 3
+    return [w for w, _ in sorted(freq.items(), key=lambda x: (-x[1], x[0]))[:n]]
+
+
+def suggest_style(terms, override):
+    if override and override != "auto":
+        return override
+    text = " ".join(terms).lower()
+    for hint, style in STYLE_HINTS.items():
+        if hint in text:
+            return style
+    return "warm-canvas"
+
+
+def suggest_graphic(terms):
+    text = " ".join(terms).lower()
+    for hints, typ in GRAPHIC_HINTS:
+        if any(h in text for h in hints):
+            return typ
+    return "split"
+
+
+def pick_windows(words, target, count, keywords, topics, min_gap=8):
+    duration = words[-1]["e"] if words else 0
+    candidates = []
+    if topics:
+        for tp in topics:
+            kws = tp.get("keywords", [tp.get("name", "")])
+            best = None
+            step = max(10, target / 3)
+            for s in range(0, max(1, int(duration - target)), int(step)):
+                e = min(duration, s + target)
+                seg = [w for w in words if s <= (w["s"] + w["e"]) / 2 < e]
+                toks = [t for t, _ in words_norm(seg)]
+                score = sum(keyword_scores(toks, kws).values())
+                if best is None or score > best[0]:
+                    best = (score, s, e)
+            if best:
+                candidates.append({"s": best[1], "e": best[2], "keywords": kws, "name": tp.get("name")})
+    else:
+        step = max(10, target / 2)
+        for s in range(0, max(1, int(duration - target)), int(step)):
+            e = min(duration, s + target)
+            seg = [w for w in words if s <= (w["s"] + w["e"]) / 2 < e]
+            toks = [t for t, _ in words_norm(seg)]
+            kw = keyword_scores(toks, keywords)
+            score = sum(kw.values()) * 2 + len(set(t for t in toks if t not in STOP and len(t) > 3)) / 10
+            candidates.append({"s": s, "e": e, "score": score, "keywords": keywords})
+    candidates.sort(key=lambda x: x.get("score", 0), reverse=True)
+    chosen = []
+    for c in candidates:
+        if len(chosen) >= count:
+            break
+        if any(abs(c["s"] - x["s"]) < min_gap or not (c["e"] <= x["s"] or c["s"] >= x["e"]) for x in chosen):
+            continue
+        chosen.append(c)
+    chosen.sort(key=lambda x: x["s"])
+    return chosen
+
+
+def sentence_at(words, s, e):
+    seg = [w for w in words if s <= (w["s"] + w["e"]) / 2 < e]
+    if not seg:
+        return "", []
+    txt = " ".join(w["w"] for w in seg)
+    parts = re.split(r"(?<=[.!?])\s+", txt)
+    return parts[0][:180], seg
+
+
+def timed_sentences(words, s, e):
+    """Split a transcript window into timed idea sentences."""
+    seg = [w for w in words if s <= (w["s"] + w["e"]) / 2 < e]
+    out, cur = [], []
+    for w in seg:
+        cur.append(w)
+        if re.search(r"[.!?][\"')\]]*$", w["w"]):
+            out.append(cur)
+            cur = []
+    if cur:
+        out.append(cur)
+    return out
+
+
+def make_beats(words, s, e, terms, primary):
+    """Propose several beats per clip instead of a single graphic."""
+    sents = timed_sentences(words, s, e)
+    if not sents:
+        return []
+    target = max(2, min(7, int((e - s) / 45) + 1))
+    if len(sents) > target:
+        scored = []
+        for idx, sent in enumerate(sents):
+            toks = [t for t, _ in words_norm(sent)]
+            score = sum(keyword_scores(toks, terms).values()) + idx / max(1, len(sents))
+            scored.append((score, idx))
+        picked = sorted(idx for _, idx in sorted(scored, reverse=True)[:target])
+    else:
+        picked = list(range(len(sents)))
+    beats = []
+    for i in picked:
+        sent = sents[i]
+        text = " ".join(w["w"] for w in sent).strip()
+        a, b = sent[0]["s"], sent[-1]["e"]
+        toks = [t for t, _ in words_norm(sent)]
+        gtype = suggest_graphic(toks)
+        if gtype == "split" and primary != "split" and len(beats) == 0:
+            gtype = primary
+        t0 = max(0.0, a - s - 0.2)
+        t1 = min(e - s, b - s + 1.2)
+        if t1 - t0 < 8:
+            mid = (t0 + t1) / 2
+            t0 = max(0.0, mid - 6)
+            t1 = min(e - s, t0 + 12)
+        if t1 <= t0:
+            continue
+        beats.append({"t0": round(t0, 2), "t1": round(t1, 2), "anchor": text[:180],
+                      "type": gtype, "quote": text[:120] if gtype in ("quote", "kinetic", "logo_bug") else "",
+                      "transition": ["push", "fade", "whip", "glitch", "flash", "iris", "zoom", "reveal"][i % 8],
+                      "duration": round(t1 - t0, 1)})
+    return beats
+
+
+def make_clips(work, words, windows, style, min_dur, max_dur, intro_outro=False, brand="",
+               aspect="16:9", layout="auto", pip="auto"):
+    clips = []
+    for i, win in enumerate(windows, 1):
+        s, e = win["s"], win["e"]
+        seg = [w for w in words if s <= (w["s"] + w["e"]) / 2 < e]
+        toks = [t for t, _ in words_norm(seg)]
+        terms = top_terms(toks, win.get("keywords"))
+        graphic = suggest_graphic(terms)
+        first, _ = sentence_at(words, s, min(e, s + 25))
+        name = win.get("name")
+        if name:
+            title = f"{name} — Key Ideas from the Source"
+        else:
+            a, b = (terms + ["Success", "Ideas"])[:2]
+            title = f"{a.title()} & {b.title()} — Key Ideas from the Source"
+        desc = (first + "\n\n" if first else "") + (
+            "A standalone clip selected from the source video by topic. "
+            "Includes editable on-screen graphics and word-timed captions.\n\n"
+            "Source: " + os.path.basename(os.path.dirname(work)) + ".")
+        beats = make_beats(words, s, e, terms, graphic)
+        if not beats and first:
+            beats = [{"t0": 1.0, "t1": min(13.0, e - s), "anchor": first, "type": graphic, "quote": ""}]
+        if intro_outro:
+            dur = e - s
+            intro = {"t0": 0.0, "t1": min(2.2, dur * 0.2), "type": "channel_intro",
+                     "anchor": brand or title, "quote": "", "brand": brand, "transition": "fade"}
+            outro = {"t0": max(1.0, dur - min(3.0, dur * 0.2)), "t1": dur,
+                     "type": "channel_outro", "anchor": brand or title,
+                     "quote": "Watch the next video to keep going.", "brand": brand, "transition": "fade"}
+            beats = [intro] + [b for b in beats if b.get("t0", 0) >= intro["t1"] and b.get("t1", 0) <= outro["t0"]] + [outro]
+        clips.append({
+            "slug": f"{i:02d}_" + re.sub(r"[^a-z0-9]+", "_", (name or " ".join(terms[:2])).lower()).strip("_")[:42],
+            "enabled": True,
+            "title": title,
+            "hook": first,
+            "description": desc,
+            "tags": terms + ["motivation", "personal development", "key ideas"],
+            "style": suggest_style(terms, style),
+            "visibility": "Unlisted",
+            "aspect": aspect,
+            "pip_corner": "auto",
+            "pip": pip,
+            "layout": layout,
+            "subtitle": {"position": "bottom", "size": 68, "color": "#ffffff",
+                         "highlight": "#f2c14e", "bg": True, "align": "center",
+                         "animation": "pop"},
+            "ticker": {"enabled": False, "text": "", "position": "bottom", "speed": 70},
+            "brand": brand,
+            "source_in": round(s, 1),
+            "source_out": round(e, 1),
+            "target_duration": [min_dur, max_dur],
+            "beats": beats,
+        })
+    return clips
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("work")
+    ap.add_argument("--count", type=int, default=5)
+    ap.add_argument("--min-duration", type=int, default=180)
+    ap.add_argument("--max-duration", type=int, default=300)
+    ap.add_argument("--keywords", default="")
+    ap.add_argument("--topics", help="JSON file: [{name, keywords:[...]}]")
+    ap.add_argument("--style", default="auto")
+    ap.add_argument("--intro-outro", action="store_true", help="add channel ID intro and end-card beats")
+    ap.add_argument("--brand", default="", help="brand/channel name used by intro and end cards")
+    ap.add_argument("--aspect", default="16:9", choices=["16:9", "9:16"], help="output aspect ratio")
+    ap.add_argument("--layout", default="auto",
+                    help="auto, pip, overlay, split, video-left, graphic-right, video-right or full")
+    ap.add_argument("--pip", default="auto", choices=["auto", "on", "off"], help="use PiP on graphic beats")
+    a = ap.parse_args()
+    work = os.path.abspath(a.work)
+    tr = json.load(open(os.path.join(work, "transcript.json"), encoding="utf-8"))
+    words = tr["words"]
+    topics = json.load(open(a.topics, encoding="utf-8")) if a.topics else None
+    keywords = [k.strip() for k in a.keywords.split(",") if k.strip()]
+    target = (a.min_duration + a.max_duration) / 2
+    windows = pick_windows(words, target, a.count, keywords, topics)
+    clips = make_clips(work, words, windows, a.style, a.min_duration, a.max_duration,
+                       a.intro_outro, a.brand, a.aspect, a.layout, a.pip)
+    plan = {"source": tr["source"], "language": tr.get("language", "en"),
+            "count": len(clips), "clips": clips}
+    out = os.path.join(work, "clip_plan.json")
+    json.dump(plan, open(out, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+    print(json.dumps({"plan": out, "clips": len(clips),
+                      "durations": [round(c["source_out"] - c["source_in"]) for c in clips]}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

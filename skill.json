@@ -1,0 +1,64 @@
+{
+  "schema": "workbuddy-skill-manifest/v1",
+  "name": "long-video-clip-studio",
+  "version": "1.1.0",
+  "title": "Long Video Clip Studio",
+  "description": "Turn one long video into multiple short, styled clips or 9:16 shorts with transcript-based planning, subject detection, AI layout and PiP decisions, source-material mining, interactive approval, 37 universal graphics, Creator Motion Graphics, Pop Info scenes, animated captions, logos, tickers, reference-image styles and batch rendering.",
+  "entrypoints": {
+    "agent": "SKILL.md",
+    "human": "README.md",
+    "installer": "install.py"
+  },
+  "install": {
+    "command": "python install.py",
+    "workbuddy": "~/.workbuddy-ai/skills/long-video-clip-studio/",
+    "claude-code": "~/.claude/skills/long-video-clip-studio/",
+    "opencode": "~/.config/opencode/skills/long-video-clip-studio/",
+    "generic": "Run install.py --custom PATH, or copy this folder into your agent's skills or custom-instructions directory."
+  },
+  "requirements": {
+    "python": ">=3.9",
+    "system": ["ffmpeg", "ffprobe"],
+    "pip": ["faster-whisper>=1.1", "playwright>=1.40", "numpy", "pillow"],
+    "optional_pip": ["opencv-python-headless"]
+  },
+  "capabilities": [
+    "local-whisper-transcription",
+    "silence-and-mistake-cleanup",
+    "topic-based-clip-planning",
+    "source-material-extraction",
+    "speaker-position-detection",
+    "ai-layout-and-pip-decisions",
+    "interactive-approval-page",
+    "universal-story-generation",
+    "37-reusable-graphic-types",
+    "creator-motion-graphics-scenes",
+    "pop-info-speech-driven-animation",
+    "channel-intro-and-end-card-graphics",
+    "16-transitions",
+    "animated-word-timed-captions",
+    "podcast-split-and-overlay-layouts",
+    "editable-subtitle-position-colors-and-animation",
+    "logo-and-scrolling-text",
+    "reference-image-style-extraction",
+    "vertical-9-16-output",
+    "batch-rendering",
+    "youtube-upload-manifest",
+    "agent-only-workflow-after-one-time-install"
+  ],
+  "scripts": {
+    "installer": "install.py",
+    "pipeline": "scripts/run_pipeline.py",
+    "transcribe": "scripts/transcribe_portable.py",
+    "clean": "scripts/cut.py",
+    "subject_detection": "scripts/detect_subject.py",
+    "plan": "scripts/plan_topics.py",
+    "approve": "scripts/make_plan_html.py",
+    "materials": "scripts/extract_materials.py",
+    "reference_style": "scripts/extract_style.py",
+    "prepare_clips": "scripts/prepare_clips.py",
+    "universal_story": "scripts/universal_story.py",
+    "render": "scripts/render.py",
+    "batch_render": "scripts/render_clips.py"
+  }
+}
