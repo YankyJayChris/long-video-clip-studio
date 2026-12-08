@@ -51,8 +51,20 @@ if (LOGO_SRC) {
 
 function sp(t,a,b){ return Math.max(0,Math.min(1,(t-a)/Math.max(1e-6,b-a))); }
 function uEase(u){ return u<0?0:u>1?1:1-Math.pow(1-u,3); }
+function uEaseInOut(u){ return u<0?0:u>1?1:u<0.5?2*u*u:1-Math.pow(-2*u+2,2)/2; }
+function uEaseElastic(u){ var c=2*Math.PI/3; return u<=0?0:u>=1?1:-Math.pow(2,10*u-10)*Math.sin((u*10-10.75)*c); }
+function uEaseBounce(u){
+  if(u<0)return 0; if(u>1)return 1;
+  var n=7.5625,d=2.75;
+  if(u<1/d)return n*u*u;
+  if(u<2/d)return n*(u-=1.5/d)*u+0.75;
+  if(u<2.5/d)return n*(u-=2.25/d)*u+0.9375;
+  return n*(u-=2.625/d)*u+0.984375;
+}
 function uBack(u,s){ s=s||2; return u<=0?0:u>=1?1:1+(s+1)*Math.pow(u-1,3)+s*Math.pow(u-1,2); }
 function uPop(t,a,d,s){ return t<a?0:uBack(Math.max(0,Math.min(1,(t-a)/(d||0.45))),s||2.2); }
+function uFloat(t,period,amp){ return Math.sin(t*2*Math.PI/period)*amp; }
+function uPulse(t,period){ var u=t%period/period; return uEaseInOut(u<0.5?u*2:2-u*2); }
 function uRR(c,x,y,w,h,r){
   r=Math.max(0,Math.min(r,Math.min(w,h)/2)); c.beginPath();
   if(c.roundRect){ c.roundRect(x,y,w,h,r); return; }
@@ -116,7 +128,13 @@ function uItems(b,n,fb){
   var a=(b&&b.items)||[]; a=a.filter(Boolean).map(String).slice(0,n);
   while(a.length<n)a.push(fb[a.length]||('Step '+(a.length+1))); return a;
 }
-function uHead(c,s){ uLabel(c,uWords(s,6),120,160,50,PAL.ink,'left',800); }
+function uHead(c,s){
+  var txt=uWords(s,6),px=VERT?76:50,maxw=VERT?1010:1040;
+  c.save(); uFont(c,px,800);
+  while(c.measureText(txt).width>maxw&&px>28){ px-=4; uFont(c,px,800); }
+  c.restore();
+  uLabel(c,txt,120,160,px,PAL.ink,'left',800);
+}
 function uSub(c,s){ uWrap(c,s||'',120,214,940,34,24,PAL.sub,600); }
 
 function drawLadder(c,t,b,u){
@@ -137,7 +155,9 @@ function drawSplit(c,t,b,u){
 }
 function drawDonut(c,t,b,u){
   uPanel(c,80,80,900,560,26); uHead(c,b.anchor||'WHERE IT GOES');
-  var ns=uNums(b.anchor); var vals=ns.length>=3?ns.slice(0,4):[70,20,10];
+  var ns=uNums(b.anchor);
+  if(ns.length<2 && b.number!=null)ns=[Number(b.number),Math.max(1,100-Number(b.number))];
+  var vals=ns.length>=2?ns.slice(0,4):[70,20,10];
   var sum=vals.reduce(function(a,x){return a+x;},0)||1;
   var cols=[PAL.blue,PAL.gold,PAL.cyan,PAL.green],labels=uItems(b,vals.length,['First','Second','Third','Fourth']);
   var cx=356,cy=400,r0=112,r1=190,a=-Math.PI/2;
@@ -188,10 +208,16 @@ function drawSail(c,t,b,u){
 function drawBars(c,t,b,u){
   uPanel(c,70,90,910,540,26); uHead(c,b.anchor||'WHAT YOU BUILD');
   var names=uItems(b,5,['Discipline','Skill','Courage','Leadership','Mastery']);
-  var ns=uNums(b.anchor), hs=ns.length>=names.length?ns:[28,42,58,74,92];
-  names.forEach(function(n,i){ var p=uEase(sp(t,b.t0+0.4+i*0.35,b.t0+1.1+i*0.35)),x=130+i*168,h=320*p*(hs[i]/100);
-    c.save(); c.globalAlpha=p; c.fillStyle=i===4?PAL.gold:PAL.blue; uRR(c,x,490-h,118,h,12); c.fill();
-    c.save(); c.translate(x+59,545); c.rotate(-0.5); uLabel(c,n,0,0,20,PAL.ink,'center',700); c.restore(); c.restore(); });
+  var ns=(b.data&&b.data.length>=2)?b.data:uNums(b.anchor);
+  var hs=ns.length>=names.length?ns:[28,42,58,74,92];
+  var top=Math.max.apply(null,hs.concat([1])), shown=Math.min(names.length,hs.length);
+  var bw=Math.min(150,Math.floor(760/Math.max(1,shown))-18);
+  for(var i=0;i<shown;i++){ (function(n,i){
+    var p=uEase(sp(t,b.t0+0.4+i*0.35,b.t0+1.1+i*0.35)),x=130+i*(bw+28),h=320*p*(hs[i]/top);
+    c.save(); c.globalAlpha=p; c.fillStyle=i===shown-1?PAL.gold:PAL.blue; uRR(c,x,490-h,bw,h,12); c.fill();
+    c.fillStyle=PAL.ink; uLabel(c,(hs[i]>=1000?Math.round(hs[i]).toLocaleString():Math.round(hs[i])),x+bw/2,480-h,20,PAL.ink,'center',700);
+    c.save(); c.translate(x+bw/2,545); c.rotate(-0.5); uLabel(c,n,0,0,20,PAL.ink,'center',700); c.restore(); c.restore();
+  })(names[i],i); }
 }
 function drawTabs(c,t,b,u){
   uPanel(c,70,88,910,548,26); uHead(c,b.anchor||'THREE IDEAS');
@@ -232,9 +258,10 @@ function drawCallout(c,t,b,u){
 }
 function drawStat(c,t,b,u){
   uPanel(c,90,90,900,540,26); uHead(c,b.anchor||'THE NUMBER');
-  var ns=uNums(b.anchor||b.quote),n=ns.length?ns[0]:42, p=uEase(sp(t,b.t0+0.4,b.t0+2.2));
-  c.save(); uFont(c,180,800); c.fillStyle=PAL.gold; c.textAlign='center'; c.fillText(Math.round(n*p),640,430); c.restore();
-  uLabel(c,uWords(b.quote||b.anchor||'KEY METRIC',5),640,500,34,PAL.ink,'center',700);
+  var ns=uNums(b.anchor||b.quote),n=(b.number!=null?Number(b.number):(ns.length?ns[0]:42)), p=uEase(sp(t,b.t0+0.4,b.t0+2.2));
+  var shown=(n>=1000)?Math.round(n*p).toLocaleString():Math.round(n*p);
+  c.save(); uFont(c,180,800); c.fillStyle=PAL.gold; c.textAlign='center'; c.fillText(shown+(b.number_text&&/%/.test(b.number_text)?'%':''),640,430); c.restore();
+  uLabel(c,uWords(b.number_text||b.quote||b.anchor||'KEY METRIC',5),640,500,34,PAL.ink,'center',700);
   uWrap(c,b.quote||'',340,560,600,32,24,PAL.sub,600);
 }
 function drawQuote(c,t,b,u){
@@ -372,13 +399,17 @@ function drawWave(c,t,b,u){
 }
 function drawNumberCard(c,t,b,u){
   uPanel(c,190,120,760,480,30);
-  var ns=uNums(b.anchor),n=ns.length?ns[0]:1,p=uEase(sp(t,b.t0+0.4,b.t0+1.8));
-  c.save(); uFont(c,150,800); c.fillStyle=PAL.gold; c.textAlign='center'; c.fillText(Math.round(n*p),640,400); c.restore();
-  uWrap(c,b.quote||b.anchor||'',300,470,680,40,34,PAL.ink,800);
+  var ns=uNums(b.anchor),n=(b.number!=null?Number(b.number):(ns.length?ns[0]:1)),p=uEase(sp(t,b.t0+0.4,b.t0+1.8));
+  var shown=(n>=1000)?Math.round(n*p).toLocaleString():Math.round(n*p);
+  c.save(); uFont(c,150,800); c.fillStyle=PAL.gold; c.textAlign='center'; c.fillText(shown+(b.number_text&&/%/.test(b.number_text)?'%':''),640,400); c.restore();
+  uWrap(c,b.number_text&&b.quote?b.quote:(b.quote||b.anchor||''),300,470,680,40,34,PAL.ink,800);
 }
 function uBigFont(c,px,fam,w){ c.font=(w||800)+' '+px+'px '+(fam||'"Anton", Impact, sans-serif'); }
 function uBigLabel(c,s,x,y,px,col,align,w,fam){
-  c.save(); uBigFont(c,px,fam,w||800); c.fillStyle=col||C.ink; c.textAlign=align||'left'; c.textBaseline='middle'; c.fillText(String(s||''),x,y); c.restore();
+  var txt=String(s||''),p=px*(VERT?1.35:1);
+  c.save(); uBigFont(c,p,fam,w||800);
+  while(c.measureText(txt).width>1120&&p>28){ p-=6; uBigFont(c,p,fam,w||800); }
+  c.fillStyle=col||C.ink; c.textAlign=align||'left'; c.textBaseline='middle'; c.fillText(txt,x,y); c.restore();
 }
 function drawCreatorKinetic(c,t,b,u){
   c.save(); c.fillStyle='#09090a'; c.fillRect(0,0,1280,720); c.restore();
@@ -402,10 +433,10 @@ function drawCreatorKinetic(c,t,b,u){
 }
 function drawCreatorCounter(c,t,b,u){
   c.save(); c.fillStyle='#09090a'; c.fillRect(0,0,1280,720); c.restore();
-  var ns=uNums(b.anchor),target=ns.length?Math.max(ns[0],1):600,p=uEase(sp(u,0.3,2.8)),val=Math.round(target*p);
-  uBigLabel(c,uWords(b.anchor||'THE NUMBER',4),640,150,54,'#8e8d94','center',700,'Inter');
+  var ns=uNums(b.anchor),target=(b.number!=null?Number(b.number):(ns.length?Math.max(ns[0],1):600)),p=uEase(sp(u,0.3,2.8)),val=Math.round(target*p);
+  uBigLabel(c,uWords(b.number_text||b.anchor||'THE NUMBER',4),640,150,54,'#8e8d94','center',700,'Inter');
   c.save(); c.translate(640,400); c.shadowColor='rgba(61,255,143,0.55)'; c.shadowBlur=60;
-  uBigLabel(c,val,0,0,220,'#3dff8f','center',800); c.restore();
+  uBigLabel(c,(target>=1000?val.toLocaleString():val)+(b.number_text&&/%/.test(b.number_text)?'%':''),0,0,220,'#3dff8f','center',800); c.restore();
   var lock=uEase(sp(u,2.8,3.2)); c.save(); c.globalAlpha=lock*0.85; c.fillStyle='#fff'; c.fillRect(0,0,1280,720); c.restore();
   var q=uEase(sp(u,3.1,3.7)); c.save(); c.globalAlpha=q; uBigLabel(c,b.quote||'CONVERSATIONS',640,610,88,'#f4f1ea','center',800); c.restore();
 }
@@ -500,12 +531,16 @@ function uDrawBase(c,t){
 window.__drawBase = uDrawBase;
 function uZone(c,fn){
   if(VERT){
-    // Graphics are drawn in a portrait-safe box: full width, lower panel when
-    // the layout reserves space for the speaker, otherwise the whole frame.
+    // One scene space (1280x720) maps into the portrait design space.
+    // Full-frame layouts centre the scene vertically; panel layouts clip it
+    // into the lower graphics band. No second transform is applied later.
+    var k=CW/1280;
+    if(LAYOUT==='overlay'||LAYOUT==='pip'||LAYOUT==='full'){
+      c.save(); c.translate(0,(CH-720*k)/2); c.scale(k,k); fn(c); c.restore(); return;
+    }
     var top=Math.round(CH*0.56);
     if(LAYOUT==='split') top=Math.round(CH*0.44);
-    if(LAYOUT==='overlay'||LAYOUT==='pip'||LAYOUT==='full'){ fn(c); return; }
-    var ph=CH-top, k=Math.min(CW/1280, ph/720);
+    var ph=CH-top;
     c.save(); c.beginPath(); c.rect(0,top,CW,ph); c.clip();
     c.translate(CW/2-640*k, top+(ph-720*k)/2); c.scale(k,k); fn(c); c.restore(); return;
   }
@@ -529,6 +564,12 @@ function uCaptionPoint(){
   var cx=CW/2, pad=uPad();
   // Portrait captions sit inside the frame with generous side margins.
   var yTop=Math.round(CH*0.10), yMid=Math.round(CH*0.52), yBot=Math.round(CH*0.90);
+  // Panel layouts reserve the lower half for graphics, so captions belong at
+  // the bottom of the video band instead of on top of the graphic card.
+  if(VERT&&LAYOUT!=='overlay'&&LAYOUT!=='pip'&&LAYOUT!=='full'){
+    var panelTop=Math.round(CH*(LAYOUT==='split'?0.44:0.56));
+    yBot=Math.max(yTop+140,panelTop-Math.round(CH*0.025));
+  }
   // A named position fixes the anchor; SUB.align then decides which side of
   // that anchor the caption block grows from.
   var align=SUB.align||'center';
@@ -654,17 +695,14 @@ var EDIT={
       inBeat=true;
       gfxInOut(c,t,b.t0,b.t1,function(g,tt){
         var bb=BEATS[i],u=tt-bb.t0;
-        var transparent=(LAYOUT==='overlay'||LAYOUT==='split'||LAYOUT==='video-left'||LAYOUT==='video-right');
+        // Only a full graphic layout may repaint the whole frame; all other
+        // layouts already drew footage in uDrawBase and must not cover it.
+        var transparent=LAYOUT!=='full';
         if(!transparent&&bb.bg!==false){ g.fillStyle=LIGHT?'#f7f5f4':'#0f141c'; g.fillRect(0,0,CW,CH); }
         uZone(g,function(z){
-          // Scenes are authored in a 1280x720 space. Map that space onto the
-          // design space so the same scene reads correctly in portrait.
-          z.save();
-          if(VERT){ var k=CW/1280; z.translate(0,(CH-720*k)/2); z.scale(k,k); }
           var fn=RENDER[bb.type]||drawSplit; fn(z,tt,bb,u);
           if(bb.quote){ var q=uEase(sp(u,1.0,1.6)); z.save(); z.globalAlpha=q; uPanel(z,150,610,760,82,16);
             uWrap(z,bb.quote,190,660,690,30,24,PAL.gold,700); z.restore(); }
-          z.restore();
         });
         uIris(g,tt,bb,u);
         if(PIP_ENABLED && LAYOUT!=='full')uPip(g,tt,bb,!!bb.big);
@@ -793,7 +831,9 @@ def main():
                 "transition": b.get("transition", "push"), "big": bool(b.get("big", False)),
                 "bg": b.get("bg", True), "iris": bool(b.get("iris", False)),
                 "items": b.get("items", []), "left": b.get("left", ""), "right": b.get("right", ""),
-                "text": b.get("text", ""), "x": b.get("x", 640), "y": b.get("y", 360)}
+                "text": b.get("text", ""), "x": b.get("x", 640), "y": b.get("y", 360),
+                "number": b.get("number"), "number_text": b.get("number_text", ""),
+                "data": b.get("data", [])}
         clean.append(item)
     light, pal = load_palette(project, state.get("style", "warm-canvas"))
     caps = caption_groups(tr.get("words", []), bool(state.get("captions", True)))

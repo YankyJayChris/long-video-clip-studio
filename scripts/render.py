@@ -145,12 +145,36 @@ async def stills(page, cut, times, w, h, work):
 
 
 def final_mix(work, cut, sfx, chunks, out, crf, preset, captions, sfx_gain, has_audio,
-              normalize=True, W=1920, H=1080, out_w=None, out_h=None, aspect="16:9", subject=None):
-    """Overlay graphics chunks on the cut footage, and mix voice + effects."""
+              normalize=True, W=1920, H=1080, out_w=None, out_h=None, aspect="16:9", subject=None, 
+              background_music=None, music_volume=0.15):
+    """Overlay graphics chunks on the cut footage, and mix voice + effects + optional background music."""
     voice = os.path.join(work, "cut.wav") if os.path.exists(os.path.join(work, "cut.wav")) else cut
+    
+    # Load project settings for background music
+    settings_path = os.path.join(work, "project_settings.json")
+    if os.path.exists(settings_path):
+        import json
+        try:
+            settings = json.load(open(settings_path))
+            background_music = background_music or settings.get("background_music")
+            music_volume = settings.get("music_volume", music_volume)
+        except:
+            pass
+    
     cmd = ["ffmpeg", "-v", "error", "-y", "-i", cut, "-i", voice, "-i", sfx]
+    
+    # Add background music as an input if provided
+    music_input_idx = None
+    if background_music and os.path.exists(background_music):
+        music_input_idx = 3
+        cmd += ["-i", background_music]
+        print(f"Adding background music: {os.path.basename(background_music)} at {music_volume*100:.0f}% volume")
+    
+    # Adjust chunk indices based on whether music was added
+    chunk_offset = 4 if music_input_idx else 3
     for _, path in chunks:
         cmd += ["-i", path]
+    
     # Captions are drawn inside story.js. This keeps rendering portable on
     # ffmpeg builds that do not include the libass subtitle filter.
     out_w = out_w or W
@@ -171,15 +195,41 @@ def final_mix(work, cut, sfx, chunks, out, crf, preset, captions, sfx_gain, has_
         ]
     else:
         lines = [f"[0:v]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},setsar=1[b0];"]
+    
     for k, (start, _) in enumerate(chunks):
-        lines.append(f"[{3 + k}:v]setpts=PTS-STARTPTS+{start:.6f}/TB[g{k}];")
+        lines.append(f"[{chunk_offset + k}:v]setpts=PTS-STARTPTS+{start:.6f}/TB[g{k}];")
         lines.append(f"[b{k}][g{k}]overlay=0:0:eof_action=pass:repeatlast=0[b{k + 1}];")
     lines.append(f"[b{len(chunks)}]format=yuv420p[v];")
+    
+    # Audio mixing with optional background music
     fx = f"[2:a]volume={sfx_gain}[fx]"
     if has_audio:
-        lines.append(f"[1:a]aresample=48000,aformat=channel_layouts=stereo[va];{fx};[va][fx]amix=inputs=2:normalize=0:duration=first," + ("loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000," if normalize else "") + "alimiter=limit=0.97:level=false[a]")
+        if music_input_idx:
+            # Duck the music under the voice, then mix voice + sfx + music.
+            lines.append(
+                f"[1:a]aresample=48000,aformat=channel_layouts=stereo,asplit=2[va][vaside];"
+                f"{fx};"
+                f"[{music_input_idx}:a]aloop=loop=-1:size=2e9,aresample=48000,volume={music_volume}[musicraw];"
+                f"[musicraw][vaside]sidechaincompress=threshold=0.02:ratio=8:attack=25:release=450:makeup=1[music];"
+                f"[va][fx][music]amix=inputs=3:normalize=0:duration=first," +
+                ("loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000," if normalize else "") +
+                "alimiter=limit=0.97:level=false[a]"
+            )
+        else:
+            lines.append(f"[1:a]aresample=48000,aformat=channel_layouts=stereo[va];{fx};[va][fx]amix=inputs=2:normalize=0:duration=first," + ("loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000," if normalize else "") + "alimiter=limit=0.97:level=false[a]")
     else:
-        lines.append(fx.replace("[fx]", "[a]"))
+        if music_input_idx:
+            # Only sfx + background music (no voice)
+            lines.append(
+                f"{fx};"
+                f"[{music_input_idx}:a]aloop=loop=-1:size=2e9,aresample=48000,volume={music_volume}[music];"
+                f"[fx][music]amix=inputs=2:normalize=0:duration=first," +
+                ("loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000," if normalize else "") +
+                "alimiter=limit=0.97:level=false[a]"
+            )
+        else:
+            lines.append(fx.replace("[fx]", "[a]"))
+    
     open(os.path.join(work, ".final_filter.txt"), "w").write("\n".join(lines))
     cmd += ["-filter_complex", open(os.path.join(work, ".final_filter.txt")).read(), "-map", "[v]", "-map", "[a]", "-c:a", "aac", "-b:a", "192k",
             "-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-movflags", "+faststart", out]

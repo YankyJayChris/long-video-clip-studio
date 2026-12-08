@@ -1,15 +1,25 @@
 ---
 name: long-video-clip-studio
-description: Turn one long talking-head/recording video into multiple short, styled clips or 9:16 shorts. Plans clips from the transcript, asks for approval, detects speaker position, decides whether PiP, split-screen, overlay or full graphics fit the story, adds animated captions, logos, scrolling text, Creator Motion Graphics and Pop Info scenes, then renders 1080p/9:16 MP4s. Use when the user gives a long video and wants clips, shorts, highlights or a content series.
+description: Turn one long talking-head/recording video OR AUDIO-ONLY file into multiple short, styled clips or 9:16 shorts. Supports audio-only inputs (MP3, WAV, M4A, etc.) and generates graphics-only videos. Plans clips from the transcript, asks for approval, detects speaker position (video only), decides whether PiP, split-screen, overlay or full graphics fit the story, adds animated captions, logos, scrolling text, Creator Motion Graphics and Pop Info scenes, background music, then renders 1080p/9:16 MP4s. Auto-detects logos in project folder. All project files stay in user's chosen folder (Desktop/Documents), never in system skill directories.
 ---
 
 # Long Video Clip Studio
 
-Portable skill for turning a long video into a batch of short videos or vertical shorts. It is a superset of
+Portable skill for turning a long video OR audio file into a batch of short videos or vertical shorts. It is a superset of
 the original `ai-video-editor`: the old single-video workflow still works, and the clip-studio workflow adds
 topic planning, an interactive approval plan, source-material mining, subject-position detection, AI layout
 and PiP decisions, animated captions, Creator Motion Graphics and Pop Info scenes, 9:16 output, reference-image
-styles and batch rendering.
+styles, batch rendering, **audio-only support**, **background music**, and **auto logo detection**.
+
+**NEW FEATURES:**
+- **Audio-only mode**: Process MP3, WAV, M4A, AAC, OGG, FLAC files and generate graphics-only videos
+- **Background music**: Add background music tracks at adjustable volume
+- **Auto logo detection**: Automatically finds and uses logo.png, logo.jpg, logo.svg, etc. in project folder
+- **Content intelligence**: Extracts real numbers, comparisons, lists, questions and quotes from the transcript so graphics use source content instead of placeholders
+- **Automatic visual QA**: Flags short/overlapping beats, overlong headlines and blank frames before rendering
+- **Stutter cleanup**: Optional detection of repeated words, filled pauses and false starts
+- **Music ducking**: Background music is ducked under the voice automatically
+- **Project folder management**: Keep all files in user's project folder, not system directories
 
 The user should only run the installer once in a terminal. After that, all work happens through agent prompts;
 never ask a non-technical user to run pipeline scripts manually.
@@ -40,23 +50,54 @@ python "SKILL/scripts/setup.py"
 OpenCV is optional. If installed, subject detection uses face cascades; otherwise it uses a built-in
 motion-centroid fallback with ffmpeg, Pillow and numpy.
 
+## 0.1 Project Folder Setup (IMPORTANT)
+
+**Always create a project folder in Desktop or Documents, NOT in system directories like ~/.workbuddy-ai/skills/, ~/.claude/skills/, or ~/.config/opencode/skills/.**
+
+Interactive setup:
+```
+python "SKILL/scripts/setup_project.py" --interactive
+```
+
+Or specify details:
+```
+python "SKILL/scripts/setup_project.py" --name "my-video-project" --location ~/Desktop --video "/path/to/video.mp4"
+```
+
+This creates a proper project structure:
+```
+my-video-project/
+├── source/          # Place original video/audio files here
+├── output/          # Rendered clips go here
+├── assets/          # Logo, background music, images
+├── references/      # Reference images for custom styles
+└── project.json     # Project metadata
+```
+
+**Logo Detection**: Place `logo.png`, `logo.jpg`, `logo.svg`, etc. in the `assets/` folder or project root. The skill will auto-detect and use it.
+
+**Background Music**: Place music files (MP3, WAV, etc.) in the `assets/` folder and reference them with `--background-music`.
+
 ## 1. Ask the user first
 
 Before touching the video, ask all relevant questions in one go:
 
-1. **How many clips?** [5]. Target length? [3–5 minutes]; for shorts use [30–60 seconds].
-2. **Topic focus:** free text and/or a JSON file of `{name, keywords:[...]}` topics. [auto from transcript].
-3. **Style:** read `SKILL/styles/index.json`; offer the ids in one line. [auto per clip].
-4. **Aspect:** 16:9 or 9:16 shorts [16:9].
-5. **Layout:** auto, pip, overlay, split video, video-left with graphic-right, video-right, full graphic.
+1. **Project folder location:** Where should the project be created? [Desktop or Documents]
+2. **Input type:** Video or audio-only file?
+3. **How many clips?** [5]. Target length? [3–5 minutes]; for shorts use [30–60 seconds].
+4. **Topic focus:** free text and/or a JSON file of `{name, keywords:[...]}` topics. [auto from transcript].
+5. **Style:** read `SKILL/styles/index.json`; offer the ids in one line. [auto per clip].
+6. **Aspect:** 16:9 or 9:16 shorts [16:9].
+7. **Layout:** auto, pip, overlay, split video, video-left with graphic-right, video-right, full graphic.
    Default to `auto`: the skill detects the speaker and lets the story decide; PiP is not forced.
-6. **PiP:** auto / on / off [auto]. If auto, use it only when the footage matters alongside the graphic.
-7. **Subtitles:** yes/no [yes]; position [bottom], animation [pop], size, text colour, highlight colour, pill.
-8. **Branding:** logo image? brand name? channel ID intro and end card? scrolling ticker? [none].
-9. **Cut silent pauses and mistakes?** [yes / yes].
-10. **Visibility:** Unlisted / Private / Public [Unlisted].
-11. **Reference graphics?** Ask for images or a reference style file if the user wants a custom look.
-12. **Rendering:** render all approved clips, or only stills for review? [render all].
+8. **PiP:** auto / on / off [auto]. If auto, use it only when the footage matters alongside the graphic.
+9. **Subtitles:** yes/no [yes]; position [bottom], animation [pop], size, text colour, highlight colour, pill.
+10. **Branding:** logo image? brand name? channel ID intro and end card? scrolling ticker? [auto-detect logo.png]
+11. **Background music:** music file path? volume? [none / 15%]. Music is ducked under speech.
+12. **Cut silent pauses, stutters and mistakes?** [yes / yes / yes].
+13. **Visibility:** Unlisted / Private / Public [Unlisted].
+14. **Reference graphics?** Ask for images or a reference style file if the user wants a custom look.
+15. **Rendering:** render all approved clips, or only stills for review? [render all].
 
 If the user already answered some, ask only the rest. Do not render before the plan is approved.
 If the user says "approved" in chat instead of exporting the HTML file, copy `WORK/clip_plan.json` to
@@ -65,17 +106,25 @@ run a script or upload the plan file.
 
 ## 2. Transcribe and clean the master
 
+**Audio-only mode**: The pipeline automatically detects audio files (.mp3, .wav, .m4a, .aac, .ogg, .flac) and creates a silent colored video for the graphics engine. No video footage is needed.
+
 Recommended one-command path:
 
 ```
-python "SKILL/scripts/run_pipeline.py" "VIDEO" --count 5 --min-duration 180 --max-duration 300 \
-    --aspect 16:9 --layout auto --pip auto
+python "SKILL/scripts/run_pipeline.py" "VIDEO_OR_AUDIO" --count 5 --min-duration 180 --max-duration 300 \
+    --aspect 16:9 --layout auto --pip auto [--background-music "path/to/music.mp3" --music-volume 0.15]
 ```
+
+For audio-only files, add `--audio-only` or the pipeline will auto-detect based on file extension.
 
 For vertical shorts use `--aspect 9:16`. Add `--intro-outro --brand "Channel Name"` for channel ID intro
 and end-card graphics. The pipeline creates `<video name>_studio` next to the video, transcribes with
-portable faster-whisper, removes long pauses, detects the speaker position into `subject.json`, extracts
-materials, proposes clips, writes an interactive `clip_plan.html`, then stops for approval.
+portable faster-whisper, removes long pauses, detects the speaker position (video only) into `subject.json`, 
+extracts materials, proposes clips, writes an interactive `clip_plan.html`, then stops for approval.
+
+**Background music**: Use `--background-music "/path/to/music.mp3"` and `--music-volume 0.15` (15% volume) to add background music. Music is ducked under speech by default. Add `--auto-stutter` to remove repeated words, filled pauses and false starts. The pipeline writes `WORK/insights.json` with real numbers, comparisons, lists, questions and quotes from the transcript, and the planner attaches them to graphic beats.
+
+**Logo**: Place logo.png, logo.jpg, logo.svg, or logo.gif in the project folder or assets/ subdirectory for auto-detection.
 
 Manual stage control:
 
@@ -212,8 +261,9 @@ Layouts:
 
 Captions are drawn into the canvas from word timestamps with editable position, colours and animation,
 so no ffmpeg/libass is required. Captions draw on top of graphics as well as plain footage. For 9:16,
-the 1280×720 design canvas is rendered into a centered vertical video window over a subject-aware blurred
-background, preserving the existing layouts and graphics without authoring a second script.
+the story uses a native 720×1280 portrait design space: the speaker occupies a top video band and the
+graphic scenes fill the lower panel. Graphics fit the vertical frame instead of being cropped out of a
+landscape canvas.
 
 ```
 python "SKILL/scripts/universal_story.py" PROJECT
@@ -223,6 +273,10 @@ python "SKILL/scripts/render.py" PROJECT --stills auto
 
 Open `PROJECT/stills/contact.png`, look at it, and fix clipped text, overlaps or style problems by editing
 `beats.json`, the subtitle/style fields in the approved plan, or `style_profile.json`, then regenerate.
+Run `python "SKILL/scripts/verify_visuals.py" PROJECT [--stills]` to write `visual_qa.json`. It flags short
+beats, overlaps, overlong headlines, blank frames and content concentrated at the frame edge. Warnings are
+advisory and never block a render. The end-to-end pipeline runs this check automatically unless `--skip-qa`
+is passed.
 
 ## 8. Pop Info illustrated storyboard requests
 
@@ -280,7 +334,7 @@ action tools are available, leave the manifest ready and tell the user uploads w
 ## Limits
 
 - Best with 16:9 sources; other aspect ratios are center-cropped to the design canvas.
-- 9:16 output uses a centered 16:9 story window over a subject-aware blurred background.
+- 9:16 uses a native portrait design space with a subject-aware video band and graphics below.
 - Subject detection uses optional OpenCV face detection, otherwise a motion-centroid fallback.
 - One continuous recording per source video; join clips first with ffmpeg if needed.
 - ffmpeg 9.1 compatible: no `-filter_complex_script`, no libass caption filter.

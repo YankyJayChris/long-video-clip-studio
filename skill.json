@@ -1,9 +1,9 @@
 {
   "schema": "workbuddy-skill-manifest/v1",
   "name": "long-video-clip-studio",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "title": "Long Video Clip Studio",
-  "description": "Turn one long video into multiple short, styled clips or 9:16 shorts with transcript-based planning, subject detection, AI layout and PiP decisions, source-material mining, interactive approval, 37 universal graphics, Creator Motion Graphics, Pop Info scenes, animated captions, logos, tickers, reference-image styles and batch rendering.",
+  "description": "Turn one long video or audio file into multiple short, styled clips or 9:16 shorts. Supports audio-only inputs, ducked background music, auto logo detection, transcript-driven graphics, and optional stutter cleanup. Features: transcript insight mining, subject detection, AI layout and PiP decisions, source-material mining, interactive approval, 37 universal graphics, Creator Motion Graphics, Pop Info scenes, animated captions, logos, tickers, reference-image styles and batch rendering.",
   "entrypoints": {
     "agent": "SKILL.md",
     "human": "README.md",
@@ -23,6 +23,13 @@
     "optional_pip": ["opencv-python-headless"]
   },
   "capabilities": [
+    "audio-only-support",
+    "background-music-overlay",
+    "auto-logo-detection",
+    "transcript-insight-mining",
+    "stutter-and-false-start-detection",
+    "ducked-background-music",
+    "automated-visual-qa",
     "local-whisper-transcription",
     "silence-and-mistake-cleanup",
     "topic-based-clip-planning",
@@ -48,6 +55,11 @@
   ],
   "scripts": {
     "installer": "install.py",
+    "setup_project": "scripts/setup_project.py",
+    "audio_to_video": "scripts/audio_to_video.py",
+    "insights": "scripts/extract_insights.py",
+    "stutter_detection": "scripts/detect_stutters.py",
+    "visual_qa": "scripts/verify_visuals.py",
     "pipeline": "scripts/run_pipeline.py",
     "transcribe": "scripts/transcribe_portable.py",
     "clean": "scripts/cut.py",
@@ -59,6 +71,7 @@
     "prepare_clips": "scripts/prepare_clips.py",
     "universal_story": "scripts/universal_story.py",
     "render": "scripts/render.py",
-    "batch_render": "scripts/render_clips.py"
+    "batch_render": "scripts/render_clips.py",
+    "selftest": "scripts/selftest.py"
   }
 }

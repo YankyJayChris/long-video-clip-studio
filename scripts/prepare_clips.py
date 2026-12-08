@@ -50,6 +50,31 @@ def make_remap(work, fps):
     return remap, True
 
 
+def propagate_settings(work, project):
+    """Copy project settings (music, logo, volume) into a clip project.
+
+    render.py reads project_settings.json from the clip folder, while
+    run_pipeline.py writes it into the work folder. Without this the batch
+    renderer silently drops background music.
+    """
+    src = os.path.join(work, "project_settings.json")
+    if not os.path.exists(src):
+        return None
+    try:
+        settings = json.load(open(src, encoding="utf-8"))
+    except Exception:
+        return None
+    # Resolve relative asset paths against the work folder so the clip project
+    # can be rendered from any directory.
+    for key in ("background_music", "logo_path"):
+        value = settings.get(key)
+        if value and not os.path.isabs(value):
+            settings[key] = os.path.abspath(os.path.join(work, value))
+    json.dump(settings, open(os.path.join(project, "project_settings.json"), "w", encoding="utf-8"),
+              indent=2, ensure_ascii=False)
+    return settings
+
+
 def clip_subject(work, src_in, src_out):
     """Pick the subject focus detected inside this clip's source range."""
     path = os.path.join(work, "subject.json")
@@ -86,7 +111,10 @@ def decide_layout(clip, beats, subject, aspect):
         if any(k in text for k in ("podcast", "guest", "interview", "conversation")) or "podcast_split" in graphic_types:
             layout = "split"
         elif aspect == "9:16":
-            layout = "overlay" if float(subject.get("confidence", 0)) >= 0.25 else "full"
+            # Keep the speaker visible even with low detection confidence:
+            # overlay puts graphics on the footage, graphic-right reserves a
+            # top video band and a lower graphics panel.
+            layout = "overlay" if float(subject.get("confidence", 0)) >= 0.25 else "graphic-right"
         elif coverage > 0.45 or any(k in graphic_types for k in ("donut", "graph", "bars", "curve", "stat")):
             layout = "graphic-right"
         else:
@@ -165,6 +193,8 @@ def build_beats(clip, words, duration):
                       "bg": b.get("bg", True), "iris": bool(b.get("iris", False)),
                       "items": b.get("items", []), "left": b.get("left", ""),
                       "right": b.get("right", ""), "text": b.get("text", ""),
+                      "number": b.get("number"), "number_text": b.get("number_text", ""),
+                      "data": b.get("data", []),
                       "brand": b.get("brand", clip.get("brand", ""))})
     return beats
 
@@ -234,6 +264,7 @@ def main():
         slug = clip.get("slug") or re.sub(r"[^a-z0-9]+", "_", clip.get("title", "clip").lower()).strip("_")[:48]
         project = os.path.join(series, slug)
         os.makedirs(project, exist_ok=True)
+        settings = propagate_settings(work, project)
         dur = src_out - src_in
         print(f"extracting {slug}: {src_in:.1f}-{src_out:.1f}s -> {dur:.1f}s", flush=True)
         run(["ffmpeg", "-v", "error", "-y", "-ss", f"{src_in:.6f}", "-i", master,
@@ -276,6 +307,8 @@ def main():
                 "ticker": clip.get("ticker", {}),
                 "brand": clip.get("brand", ""),
                 "logo": os.path.exists(os.path.join(project, "assets", "logo.png")),
+                "background_music": (settings or {}).get("background_music"),
+                "music_volume": (settings or {}).get("music_volume", 0.15),
                 "beats": beats}
         json.dump(meta, open(os.path.join(project, "clip.json"), "w", encoding="utf-8"), indent=2, ensure_ascii=False)
         open(os.path.join(project, "metadata.txt"), "w", encoding="utf-8").write(
@@ -287,7 +320,8 @@ def main():
                    slug=slug, visibility=meta["visibility"], pip_corner=meta["pip_corner"],
                    pip_enabled=meta["pip_enabled"], layout=meta["layout"],
                    subject_focus=subject, subtitle=meta["subtitle"], ticker=meta["ticker"],
-                   brand=meta["brand"], logo=meta["logo"], clip=meta)
+                   brand=meta["brand"], logo=meta["logo"], clip=meta,
+                   background_music=meta["background_music"], music_volume=meta["music_volume"])
         built.append({"slug": slug, "project": project, "duration": round(dur, 2),
                       "style": meta["style"], "visibility": meta["visibility"], "aspect": aspect,
                       "layout": layout, "pip": pip_enabled, "beats": len(beats)})

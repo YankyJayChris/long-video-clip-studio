@@ -1,6 +1,15 @@
 # Long Video Clip Studio
 
-A portable AI-agent skill that turns one long video into a batch of edited, captioned, styled clips.
+A portable AI-agent skill that turns one long video **or audio file** into a batch of edited, captioned, styled clips.
+
+**NEW in this version:**
+- 🎵 **Audio-only support**: Process MP3, WAV, M4A, AAC, OGG, FLAC and generate graphics-only videos
+- 🎼 **Background music**: Add background music tracks at adjustable volume
+- 🎨 **Auto logo detection**: Automatically finds logo.png/jpg/svg in your project folder
+- ✨ **Content intelligence**: Graphics use real numbers, comparisons, lists and quotes from the transcript
+- 🔍 **Visual QA**: Automatic checks for short beats, overlaps, clipped headlines and blank frames
+- 🧹 **Stutter cleanup**: Optional removal of repeated words, filled pauses and false starts
+- 📁 **Smart project structure**: All files stay in your project folder (Desktop/Documents), not buried in system directories
 
 It does the whole job with a universal set of scripts:
 
@@ -35,6 +44,9 @@ No paid APIs. Transcription, graphics and rendering all run locally.
 - ffmpeg and ffprobe on PATH
 - first-run Python packages: `faster-whisper`, `playwright`, `numpy`, `pillow`
 - optional: `opencv-python-headless` improves speaker-position detection with face cascades
+
+To verify an installation, run `python scripts/selftest.py`. It builds a tiny synthetic source and checks
+the full 16:9 and 9:16 pipeline without needing a real video or network access.
 
 The agent can install Python packages with `scripts/setup.py`. ffmpeg must be installed by the user:
 
@@ -106,11 +118,19 @@ Do not rename or flatten the folder: `SKILL.md`, `scripts/`, `engine/` and `styl
 
 ## Typical use
 
-Just prompt the agent:
+**First, create a project folder (recommended):**
+
+```bash
+python scripts/setup_project.py --interactive
+```
+
+This creates a proper structure in Desktop or Documents with folders for source files, output, assets (logos, music), and references.
+
+Then prompt the agent:
 
 ```text
-Use long-video-clip-studio on "/path/to/long talk.mp4". Make 5 clips of 3–5 minutes, auto layout,
-creator-motion-graphics style, with channel intro and end card.
+Use long-video-clip-studio on "/path/to/long talk.mp4" (or audio.mp3). Make 5 clips of 3–5 minutes, auto layout,
+creator-motion-graphics style, with channel intro and end card. Add background music from assets/music.mp3.
 ```
 
 For vertical shorts:
@@ -120,24 +140,36 @@ Use long-video-clip-studio on "/path/to/long talk.mp4". Make 8 vertical 9:16 sho
 Let the skill decide PiP and layout from the speaker position and story.
 ```
 
+For audio-only (podcast, interview audio, music commentary):
+
+```text
+Use long-video-clip-studio on "podcast-episode.mp3". Make 10 clips of 2-3 minutes with graphics only.
+Add my logo from assets/logo.png and background music at 10% volume.
+```
+
 The agent stops at `clip_plan.html` for approval. Say "approved" in chat, or make changes in the page and
 export `clip_plan_approved.json`. The agent then prepares and renders everything.
 
-Outputs are created in:
+**Project outputs** (all stay in your project folder):
 
 ```text
-<video folder>/<video name>_studio/                 transcript, cleaned master, plan, materials
-<video folder>/<video name>_studio_clips/<slug>/    cut.mp4, story.js, final.mp4, metadata.txt
-<video folder>/<video name>_studio_clips/series_manifest.json
-<video folder>/<video name>_studio_clips/youtube_upload_manifest.json
+<project>/source/<video name>_studio/              transcript, cleaned master, plan, materials
+<project>/output/<video name>_clips/<slug>/        cut.mp4, story.js, final.mp4, metadata.txt
+<project>/output/<video name>_clips/series_manifest.json
+<project>/output/<video name>_clips/youtube_upload_manifest.json
 ```
+
+**Logo**: Place `logo.png`, `logo.jpg`, or `logo.svg` in `<project>/assets/` or project root - it's auto-detected.
+
+**Background music**: Place music files in `<project>/assets/` and reference with `--background-music assets/music.mp3 --music-volume 0.15`
 
 ## Layouts and captions
 
 Layouts: `auto`, `pip`, `overlay`, `split`, `video-left`, `graphic-right`, `video-right`, `full`.
 `auto` uses the transcript, graphic types and detected speaker position; PiP is optional and is not used
 when it would hurt the story. `split` gives two video panels side by side for podcast-style clips.
-9:16 exports place the 16:9 story window over a subject-aware blurred vertical background.
+9:16 exports use a native portrait design space: the speaker fills a top video band and graphics fill
+the lower panel, so scenes fit the vertical frame rather than being cropped from a landscape canvas.
 
 Subtitles are editable in the approval page: position, size, text colour, active-word highlight,
 alignment, background pill, animation and custom x/y. Animation modes are `pop`, `slam`, `slide-up`,
@@ -176,10 +208,33 @@ topic and word-level timing if missing, create a storyboard first and wait for a
 ## Notes
 
 - 16:9 sources are best; other ratios are center-cropped to the design canvas.
-- 9:16 uses a centered 16:9 story window over a blurred, subject-aware background.
-- Speaker detection uses OpenCV if available; otherwise it falls back to motion centroids.
+- 9:16 uses a native portrait design space with a subject-aware video band and graphics below.
+- **Audio-only mode**: Automatically detected for .mp3, .wav, .m4a, .aac, .ogg, .flac files. Creates graphics-only videos with colored backgrounds.
+- Speaker detection uses OpenCV if available; otherwise it falls back to motion centroids. Skipped for audio-only.
 - Captions are burned into the canvas, not through ffmpeg subtitles.
 - A 3–5 minute clip on a laptop can take several minutes to render.
 - The first Whisper run takes longest because of the model download.
+- **Background music**: Loops automatically, mixes at specified volume (default 15%) and is ducked under speech.
+- **Logo detection**: Checks project folder and assets/ for logo.png, logo.jpg, logo.svg, logo.gif (case-insensitive).
+
+## Audio-Only Workflow
+
+Process podcast audio, interviews, or any audio file:
+
+1. **Setup project**: `python scripts/setup_project.py --video "podcast.mp3"`
+2. **Place logo**: Copy to `<project>/assets/logo.png`
+3. **Add music**: Copy to `<project>/assets/background.mp3`
+4. **Run pipeline**: 
+   ```bash
+   python scripts/run_pipeline.py "<project>/source/podcast.mp3" \
+       --work "<project>/output" \
+       --audio-only \
+       --background-music "<project>/assets/background.mp3" \
+       --music-volume 0.1 \
+       --count 10 \
+       --min-duration 120 \
+       --max-duration 180
+   ```
+5. The pipeline creates a silent colored video internally and generates graphics-only clips with your audio.
 
 Made to be shared, copied and installed anywhere.

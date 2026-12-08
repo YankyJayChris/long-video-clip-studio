@@ -25,6 +25,11 @@ STYLE_HINTS = {
     "personal": "warm-canvas", "learn": "warm-canvas",
 }
 
+HEADLINE_TYPES = {"ladder", "split", "donut", "graph", "curve", "flow", "sail", "bars",
+                  "tabs", "lower_third", "callout", "stat", "quote", "checklist",
+                  "timeline", "pyramid", "funnel", "cycle", "matrix", "compare",
+                  "map_path", "podcast_split", "wave", "number_card"}
+
 GRAPHIC_TYPES = [
     "ladder", "split", "donut", "graph", "curve", "flow", "sail", "bars", "tabs", "kinetic",
     "lower_third", "callout", "stat", "quote", "checklist", "timeline", "pyramid", "funnel",
@@ -173,7 +178,50 @@ def timed_sentences(words, s, e):
     return out
 
 
-def make_beats(words, s, e, terms, primary):
+def insight_for(insights, s, e, kind):
+    """Find an extracted insight whose source timing falls inside this window."""
+    rows = (insights or {}).get(kind, []) or []
+    for row in rows:
+        if float(row.get("t0", 0)) >= s - 0.5 and float(row.get("t1", 0)) <= e + 0.5:
+            return row
+    return None
+
+
+def enrich_beat(beat, insights, s, e):
+    """Attach real transcript data to a beat so graphics are not placeholders."""
+    if not insights:
+        return beat
+    low = (beat.get("type") or "").lower()
+    if low in ("donut", "stat", "graph", "bars", "creator_counter", "number_card"):
+        row = insight_for(insights, s + beat["t0"], s + beat["t1"], "numbers")
+        if row:
+            beat["number"] = row.get("value")
+            beat["number_text"] = row.get("text", "")
+            beat["quote"] = row.get("context", beat.get("quote", ""))[:120]
+            found = re.findall(r"\d+(?:[.,]\d+)?", str(row.get("context", "")))
+            if len(found) >= 2:
+                beat["data"] = [float(x.replace(",", "")) for x in found[:6]]
+    if low in ("split", "compare", "creator_wrong", "matrix"):
+        row = insight_for(insights, s + beat["t0"], s + beat["t1"], "comparisons")
+        if row:
+            beat["left"] = row.get("left", "")
+            beat["right"] = row.get("right", "")
+    if low in ("ladder", "pyramid", "checklist", "funnel", "cycle", "tabs", "timeline"):
+        row = insight_for(insights, s + beat["t0"], s + beat["t1"], "lists")
+        if row:
+            beat["items"] = row.get("items", [])
+    if low in ("pop_speech", "bubble_idea", "quote"):
+        row = insight_for(insights, s + beat["t0"], s + beat["t1"], "questions")
+        if row:
+            beat["anchor"] = row.get("text", beat.get("anchor", ""))
+    if not beat.get("quote"):
+        row = insight_for(insights, s + beat["t0"], s + beat["t1"], "quotes")
+        if row:
+            beat["quote"] = row.get("text", "")[:120]
+    return beat
+
+
+def make_beats(words, s, e, terms, primary, insights=None):
     """Propose several beats per clip instead of a single graphic."""
     sents = timed_sentences(words, s, e)
     if not sents:
@@ -205,15 +253,35 @@ def make_beats(words, s, e, terms, primary):
             t1 = min(e - s, t0 + 12)
         if t1 <= t0:
             continue
-        beats.append({"t0": round(t0, 2), "t1": round(t1, 2), "anchor": text[:180],
-                      "type": gtype, "quote": text[:120] if gtype in ("quote", "kinetic", "logo_bug") else "",
-                      "transition": ["push", "fade", "whip", "glitch", "flash", "iris", "zoom", "reveal"][i % 8],
-                      "duration": round(t1 - t0, 1)})
+        anchor_text = " ".join(text.split()[:6]) if gtype in HEADLINE_TYPES else text[:180]
+        beat = {"t0": round(t0, 2), "t1": round(t1, 2), "anchor": anchor_text,
+                "type": gtype, "quote": text[:120] if gtype in ("quote", "kinetic", "logo_bug") else "",
+                "transition": ["push", "fade", "whip", "glitch", "flash", "iris", "zoom", "reveal"][i % 8],
+                "duration": round(t1 - t0, 1)}
+        beats.append(enrich_beat(beat, insights, s, e))
     return beats
 
 
+def make_title(sentence, terms, name=None):
+    """Build a specific title from the opening words instead of top terms."""
+    if name:
+        return f"{name} — Key Ideas from the Source"
+    txt = re.sub(r"^\s*(?:because|so|and|but|well|you know|look|okay|ok|now|see)\b[\s,]*",
+                 "", str(sentence or ""), flags=re.I)
+    parts = txt.split()
+    if len(parts) > 12:
+        parts = parts[:12]
+    while parts and parts[-1].lower() in ("the", "a", "an", "and", "or", "of", "to", "in"):
+        parts.pop()
+    if len(parts) < 4:
+        a = terms[0].title() if terms else "Key"
+        b = terms[1].title() if len(terms) > 1 else "Ideas"
+        return f"{a} & {b} — Key Ideas from the Source"
+    return " ".join(parts).rstrip(".,;:!? ") + " — Key Ideas"
+
+
 def make_clips(work, words, windows, style, min_dur, max_dur, intro_outro=False, brand="",
-               aspect="16:9", layout="auto", pip="auto"):
+               aspect="16:9", layout="auto", pip="auto", insights=None):
     clips = []
     for i, win in enumerate(windows, 1):
         s, e = win["s"], win["e"]
@@ -223,18 +291,15 @@ def make_clips(work, words, windows, style, min_dur, max_dur, intro_outro=False,
         graphic = suggest_graphic(terms)
         first, _ = sentence_at(words, s, min(e, s + 25))
         name = win.get("name")
-        if name:
-            title = f"{name} — Key Ideas from the Source"
-        else:
-            a, b = (terms + ["Success", "Ideas"])[:2]
-            title = f"{a.title()} & {b.title()} — Key Ideas from the Source"
+        title = make_title(first, terms, name)
         desc = (first + "\n\n" if first else "") + (
             "A standalone clip selected from the source video by topic. "
             "Includes editable on-screen graphics and word-timed captions.\n\n"
             "Source: " + os.path.basename(os.path.dirname(work)) + ".")
-        beats = make_beats(words, s, e, terms, graphic)
+        beats = make_beats(words, s, e, terms, graphic, insights)
         if not beats and first:
-            beats = [{"t0": 1.0, "t1": min(13.0, e - s), "anchor": first, "type": graphic, "quote": ""}]
+            beats = [enrich_beat({"t0": 1.0, "t1": min(13.0, e - s), "anchor": first,
+                                  "type": graphic, "quote": ""}, insights, s, e)]
         if intro_outro:
             dur = e - s
             intro = {"t0": 0.0, "t1": min(2.2, dur * 0.2), "type": "channel_intro",
@@ -290,10 +355,12 @@ def main():
     words = tr["words"]
     topics = json.load(open(a.topics, encoding="utf-8")) if a.topics else None
     keywords = [k.strip() for k in a.keywords.split(",") if k.strip()]
+    insight_path = os.path.join(work, "insights.json")
+    insights = json.load(open(insight_path, encoding="utf-8")) if os.path.exists(insight_path) else None
     target = (a.min_duration + a.max_duration) / 2
     windows = pick_windows(words, target, a.count, keywords, topics)
     clips = make_clips(work, words, windows, a.style, a.min_duration, a.max_duration,
-                       a.intro_outro, a.brand, a.aspect, a.layout, a.pip)
+                       a.intro_outro, a.brand, a.aspect, a.layout, a.pip, insights)
     plan = {"source": tr["source"], "language": tr.get("language", "en"),
             "count": len(clips), "clips": clips}
     out = os.path.join(work, "clip_plan.json")

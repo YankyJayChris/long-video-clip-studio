@@ -19,6 +19,32 @@ sys.path.insert(0, HERE)
 from common import die  # noqa: E402
 
 
+def detect_logo(work):
+    """Auto-detect logo file in project folder or parent directory."""
+    logo_patterns = ["logo.png", "logo.jpg", "logo.jpeg", "logo.svg", "logo.webp", 
+                     "logo.gif", "Logo.png", "Logo.jpg", "LOGO.png"]
+    
+    # Check in work directory first
+    for pattern in logo_patterns:
+        path = os.path.join(work, pattern)
+        if os.path.exists(path):
+            return path
+    
+    # Check in parent directory (the main project folder)
+    parent = os.path.dirname(work)
+    for pattern in logo_patterns:
+        path = os.path.join(parent, pattern)
+        if os.path.exists(path):
+            # Copy to work/assets for easy access
+            assets_dir = os.path.join(work, "assets")
+            os.makedirs(assets_dir, exist_ok=True)
+            dest = os.path.join(assets_dir, "logo" + os.path.splitext(pattern)[1])
+            shutil.copy2(path, dest)
+            return dest
+    
+    return None
+
+
 def call(cmd):
     print("+ " + " ".join(('"%s"' % c if " " in c else c) for c in cmd), flush=True)
     if subprocess.run(cmd).returncode != 0:
@@ -42,6 +68,8 @@ def main():
     ap.add_argument("--lang", default="en")
     ap.add_argument("--model", default="small.en")
     ap.add_argument("--no-silence", action="store_true")
+    ap.add_argument("--auto-stutter", action="store_true",
+                    help="detect and remove repeated words and false starts")
     ap.add_argument("--pause", type=float, default=0.3)
     ap.add_argument("--height", type=int, default=1080, help="master/render output height [1080]")
     ap.add_argument("--approved", help="approved clip plan JSON")
@@ -60,9 +88,13 @@ def main():
     ap.add_argument("--subject-interval", type=float, default=1.0)
     ap.add_argument("--skip-materials", action="store_true")
     ap.add_argument("--materials-interval", type=float, default=20.0)
+    ap.add_argument("--skip-qa", action="store_true", help="skip automatic visual QA on prepared clips")
     ap.add_argument("--replan", action="store_true")
     ap.add_argument("--retranscribe", action="store_true")
     ap.add_argument("--recut", action="store_true")
+    ap.add_argument("--audio-only", action="store_true", help="treat input as audio-only, generate graphics without video")
+    ap.add_argument("--background-music", help="path to background music file to overlay")
+    ap.add_argument("--music-volume", type=float, default=0.15, help="background music volume (0.0-1.0, default 0.15)")
     a = ap.parse_args()
     video = os.path.abspath(a.video)
     if not os.path.exists(video):
@@ -70,24 +102,63 @@ def main():
     work = os.path.abspath(a.work or os.path.join(os.path.dirname(video),
                             os.path.splitext(os.path.basename(video))[0] + "_studio"))
     os.makedirs(work, exist_ok=True)
+    
+    # Detect audio-only files automatically
+    audio_exts = ('.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac', '.wma')
+    is_audio_only = a.audio_only or video.lower().endswith(audio_exts)
+    
+    # Auto-detect logo in project folder
+    logo_path = detect_logo(work)
+    if logo_path:
+        print(f"Detected logo: {logo_path}")
+    
+    # Save project settings including music and logo
+    project_settings = {
+        "audio_only": is_audio_only,
+        "background_music": os.path.abspath(a.background_music) if a.background_music else None,
+        "music_volume": a.music_volume,
+        "logo_path": logo_path
+    }
+    import json
+    with open(os.path.join(work, "project_settings.json"), "w") as f:
+        json.dump(project_settings, f, indent=2)
 
+    # Handle audio-only mode: create a silent video first
+    if is_audio_only:
+        print(f"Audio-only mode detected for: {os.path.basename(video)}")
+        silent_video = os.path.join(work, "silent_video.mp4")
+        if not os.path.exists(silent_video):
+            aspect_w = 1920 if a.aspect == "16:9" else 1080
+            aspect_h = 1080 if a.aspect == "16:9" else 1920
+            call(py("audio_to_video.py", video, "--work", work, 
+                   "--width", aspect_w, "--height", aspect_h))
+        video = silent_video  # Use the generated video for the rest of the pipeline
+    
     transcript = os.path.join(work, "transcript.json")
     if not os.path.exists(transcript) or a.retranscribe:
         call(py("transcribe_portable.py", video, "--work", work, "--model", a.model, "--lang", a.lang))
     else:
         print("using existing transcript: " + transcript)
 
+    if a.auto_stutter:
+        call(py("detect_stutters.py", work))
+
     cut = os.path.join(work, "cut.mp4")
     if not os.path.exists(cut) or a.recut:
         cmd = py("cut.py", work, "--pause", a.pause, "--height", a.height)
         if a.no_silence:
             cmd.append("--no-silence")
+        if a.auto_stutter:
+            cmd.append("--auto-stutter")
+        if is_audio_only:
+            cmd.append("--audio-only")
         call(cmd)
     else:
         print("using cleaned master: " + cut)
 
+    # Skip subject detection for audio-only since there's no speaker to detect
     subject = os.path.join(work, "subject.json")
-    if not os.path.exists(subject) and not a.no_subject:
+    if not os.path.exists(subject) and not a.no_subject and not is_audio_only:
         call(py("detect_subject.py", work, "--interval", a.subject_interval))
     else:
         print("using existing subject detection or skipping: " + subject)
@@ -100,6 +171,12 @@ def main():
         call(cmd)
     else:
         print("using existing materials or skipping: " + materials)
+
+    insights = os.path.join(work, "insights.json")
+    if not os.path.exists(insights) or a.replan:
+        call(py("extract_insights.py", work))
+    else:
+        print("using existing insights: " + insights)
 
     plan_path = os.path.join(work, "clip_plan.json")
     if not os.path.exists(plan_path) or a.replan:
@@ -129,6 +206,12 @@ def main():
         shutil.copy2(approved, stored)
     series = os.path.join(os.path.dirname(work), os.path.basename(work) + "_clips")
     call(py("prepare_clips.py", work, "--plan", stored, "--out-dir", series))
+    if not a.skip_qa:
+        projects = [os.path.join(series, c["slug"]) for c in
+                    json.load(open(os.path.join(series, "series_manifest.json"), encoding="utf-8")).get("clips", [])]
+        for project in projects:
+            if os.path.isdir(project):
+                call(py("verify_visuals.py", project))
     if not (a.render or a.stills):
         print(json.dumps({"status": "clips_prepared", "series": series,
                           "next": "Run render_clips.py SERIES or rerun with --render"}, indent=2))

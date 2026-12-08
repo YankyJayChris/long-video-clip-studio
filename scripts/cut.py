@@ -200,6 +200,8 @@ def main():
     ap.add_argument("--pause", type=float, default=0.3)
     ap.add_argument("--min-gap", type=float, default=0.6)
     ap.add_argument("--edits")
+    ap.add_argument("--auto-stutter", action="store_true",
+                    help="apply detected repeated words and false starts from stutter_cuts.json")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--style")
     ap.add_argument("--captions", choices=["yes", "no"])
@@ -218,6 +220,22 @@ def main():
         style_meta(a.style, work)
     ed_path = a.edits or os.path.join(work, "edits.json")
     edits = json.load(open(ed_path, encoding="utf-8")) if os.path.exists(ed_path) else {}
+    if a.auto_stutter:
+        st_path = os.path.join(work, "stutter_cuts.json")
+        if os.path.exists(st_path):
+            extra = json.load(open(st_path, encoding="utf-8")).get("remove", [])
+            merged = list(edits.get("remove", [])) + extra
+            seen = set()
+            unique = []
+            for r in merged:
+                key = (int(r["from"]), int(r["to"]))
+                if key not in seen:
+                    seen.add(key)
+                    unique.append(r)
+            edits["remove"] = unique
+            print(f"auto-stutter: applying {len(extra)} detected cut(s)")
+        else:
+            print("auto-stutter: no stutter_cuts.json found; run detect_stutters.py first")
     audio = load_audio(src)
     duration = min(info["duration"], len(audio) / SR) if len(audio) else info["duration"]
     words = tr["words"]
