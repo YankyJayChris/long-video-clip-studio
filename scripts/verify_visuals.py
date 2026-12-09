@@ -87,6 +87,9 @@ def image_checks(project):
         dark = sum(1 for v in px if v < 18) / max(1, len(px))
         if dark > 0.93:
             flags.append({"level": "warn", "issue": "near-blank frame", "detail": name})
+        elif dark > 0.55:
+            flags.append({"level": "warn", "issue": "black-heavy frame; footage is barely visible",
+                          "detail": f"{name}: {dark * 100:.0f}% near-black pixels"})
         # Bright pixels at the edge are only suspicious when the edge is much
         # brighter than the frame overall. A bright side-panel is intentional.
         edge = 0.02

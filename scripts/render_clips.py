@@ -96,7 +96,9 @@ def main():
         upload.append({"file": r["output"], "metadata_file": meta, "title": r["title"],
                        "description": clip.get("description", ""), "tags": clip.get("tags", []),
                        "visibility": r["visibility"], "category": "Education", "language": "en",
-                       "duration_seconds": r["duration"], "source": clip.get("source")})
+                       "duration_seconds": r["duration"], "source": clip.get("source"),
+                       "mode": clip.get("mode", "single"),
+                       "sources_used": clip.get("sources_used", [])})
     up_path = os.path.join(series, "youtube_upload_manifest.json")
     json.dump(upload, open(up_path, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
     print(json.dumps({"rendered": len(results), "errors": errors,

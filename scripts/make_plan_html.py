@@ -57,18 +57,25 @@ button.del{background:none;color:var(--bad);border:1px solid var(--line);border-
 <button class="ghost" id="all">Enable all</button><button class="ghost" id="none">Disable all</button></div>
 <div class="note" id="msg"></div></main></div>
 <script>
-const PLAN=__DATA__, STYLES=__STYLES__, TYPES=__TYPES__, TRANSITIONS=__TRANSITIONS__;
+const PLAN=__DATA__, STYLES=__STYLES__, TYPES=__TYPES__, TRANSITIONS=__TRANSITIONS__, SOURCES=__SOURCES__, CANDIDATES=__CANDIDATES__;
 let cur=0;const nav=document.getElementById('nav'),view=document.getElementById('view'),msg=document.getElementById('msg');
 function esc(s){return String(s==null?'':s).replace(/[&<>\"]/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[x]))}
-function thumb(s){return Math.round((s.source_out||0)-(s.source_in||0))+'s · '+(s.style||'auto')}
+function thumb(s){if(s.segments)return (s.segments.length||0)+' segments · '+Math.round(s.estimated_duration||0)+'s';return Math.round((s.source_out||0)-(s.source_in||0))+'s · '+(s.style||'auto')}
 function rebuildNav(){nav.innerHTML='';PLAN.clips.forEach((c,i)=>{let b=document.createElement('button');b.className=(i===cur?'on ':'')+(c.enabled===false?'off':'');b.innerHTML=`<b>${i+1}</b> ${esc(c.title||'Untitled')}<small>${thumb(c)}</small>`;b.onclick=()=>{cur=i;draw()};nav.appendChild(b)})}
 function opts(list,val){return list.map(s=>`<option ${s===val?'selected':''}>${esc(s)}</option>`).join('')}
-function draw(){rebuildNav();const c=PLAN.clips[cur],d=Math.max(1,(c.source_out||0)-(c.source_in||0));
+function sourceOpts(val){return Object.keys(SOURCES).map(k=>`<option value="${esc(k)}" ${k===val?'selected':''}>${esc(SOURCES[k].label||k)}</option>`).join('')}
+function segmentHtml(c,idx){const segs=c.segments||[];let h=`<div class="card"><h3>Source segments</h3><div class="meta">Times are on each source's cleaned master. Reorder or swap a segment before approval.</div><table><tr><th>#</th><th>Source</th><th>In</th><th>Out</th><th>Why matched</th><th></th><th></th></tr>`;
+segs.forEach((g,j)=>{h+=`<tr><td><input type="number" data-g="${j}" data-gf="order" value="${g.order||j+1}" style="width:54px"></td><td><select data-g="${j}" data-gf="source_id">${sourceOpts(g.source_id)}</select><div class="meta">${esc(g.source_label||'')}</div></td><td><input type="number" step="0.1" data-g="${j}" data-gf="source_in" value="${g.source_in||0}"></td><td><input type="number" step="0.1" data-g="${j}" data-gf="source_out" value="${g.source_out||0}"></td><td>${esc(g.why_matched||'')}</td><td><button class="ghost" data-swap="${j}">Swap</button></td><td><button class="del" data-gdel="${j}">x</button></td></tr>`});
+return h+`</table><div class="actions"><button class="ghost" id="addseg">Add segment</button></div></div>`}
+function bindSegments(c,idx){view.querySelectorAll('[data-g]').forEach(e=>e.onchange=()=>{const g=c.segments[+e.dataset.g],f=e.dataset.gf;g[f]=(f==='source_in'||f==='source_out'||f==='order')?e.valueAsNumber:e.value;draw()});
+view.querySelectorAll('[data-gdel]').forEach(e=>e.onclick=()=>{c.segments.splice(+e.dataset.gdel,1);draw()});
+view.querySelectorAll('[data-swap]').forEach(e=>e.onclick=()=>{const list=CANDIDATES[idx]||[],g=c.segments[+e.dataset.swap];if(!list.length||!g)return;const used=new Set(c.segments.map(x=>x.source_id+':'+x.source_in));const pick=list.find(w=>!used.has(w.source_id+':'+w.source_in))||list[0];g.source_id=pick.source_id;g.source_label=pick.source_label||pick.source_label||'';g.source_file=pick.source_file||'';g.source_work=pick.source_work||'';g.source_in=pick.source_in;g.source_out=pick.source_out;g.duration=pick.duration;g.why_matched=pick.why_matched||'candidate swap';g.text=pick.text||'';draw()});
+const add=document.getElementById('addseg');if(add)add.onclick=()=>{const list=CANDIDATES[idx]||[];if(!list.length)return;const pick=list[0];c.segments=c.segments||[];c.segments.push({order:c.segments.length+1,source_id:pick.source_id,source_label:pick.source_label||'',source_file:pick.source_file||'',source_work:pick.source_work||'',source_in:pick.source_in,source_out:pick.source_out,duration:pick.duration,why_matched:pick.why_matched||'candidate',text:pick.text||''});draw()}}
+function draw(){rebuildNav();const c=PLAN.clips[cur],idx=cur,d=Math.max(1,(c.source_out||0)-(c.source_in||0));
 let h=`<div class="card"><div class="check"><input type="checkbox" data-k="enabled" ${c.enabled!==false?'checked':''}><span>Include this clip in the render</span></div>
 <h2><input data-k="title" value="${esc(c.title)}"></h2><div class="meta">${esc(c.hook||'')}</div>
 <div class="grid">
-<div class="field"><label>Source in (s)</label><input type="number" step="0.1" data-k="source_in" value="${c.source_in||0}"></div>
-<div class="field"><label>Source out (s)</label><input type="number" step="0.1" data-k="source_out" value="${c.source_out||0}"></div>
+${c.segments?`<div class="field"><label>Time base</label><div style="font-size:18px;color:var(--cyan)">cleaned</div></div><div class="field"><label>Segments</label><div style="font-size:22px;color:var(--cyan)">${(c.segments||[]).length}</div></div>`:`<div class="field"><label>Source in (s)</label><input type="number" step="0.1" data-k="source_in" value="${c.source_in||0}"></div><div class="field"><label>Source out (s)</label><input type="number" step="0.1" data-k="source_out" value="${c.source_out||0}"></div>`}
 <div class="field"><label>Style</label><select data-k="style">${opts(STYLES.includes(c.style)?STYLES:[c.style].concat(STYLES),c.style)}</select></div>
 <div class="field"><label>Visibility</label><select data-k="visibility">${opts(['Unlisted','Private','Public'],c.visibility||'Unlisted')}</select></div>
 <div class="field"><label>Aspect</label><select data-k="aspect">${opts(['16:9','9:16'],c.aspect||'16:9')}</select></div>
@@ -77,8 +84,9 @@ let h=`<div class="card"><div class="check"><input type="checkbox" data-k="enabl
 <div class="field"><label>PiP corner</label><select data-k="pip_corner">${opts(['auto','bottom-right','bottom-left','top-right','top-left'],c.pip_corner||'auto')}</select></div>
 <div class="field"><label>Target min (s)</label><input type="number" data-t="min" value="${(c.target_duration||[180,300])[0]}"></div>
 <div class="field"><label>Target max (s)</label><input type="number" data-t="max" value="${(c.target_duration||[180,300])[1]}"></div>
-<div class="field"><label>Est. duration</label><div style="font-size:22px;color:var(--cyan)">${Math.round(d)}s</div></div>
-</div><div class="tl">${(c.beats||[]).map(b=>`<div class="seg" style="left:${100*Math.max(0,(b.t0||0))/d}%;width:${100*Math.max(0.5,((b.t1||(b.t0||0)+13)-(b.t0||0)))/d}%"></div>`).join('')}</div></div>`;
+<div class="field"><label>Est. duration</label><div style="font-size:22px;color:var(--cyan)">${Math.round(c.estimated_duration||d)}s</div></div>
+</div><div class="tl">${(c.beats||[]).map(b=>`<div class="seg" style="left:${100*Math.max(0,(b.t0||0))/(c.estimated_duration||d)}%;width:${100*Math.max(0.5,((b.t1||(b.t0||0)+13)-(b.t0||0)))/(c.estimated_duration||d)}%"></div>`).join('')}</div></div>`;
+if(c.segments)h+=segmentHtml(c,idx);
 h+=`<div class="card"><h3>Graphic beats</h3><table><tr><th>In</th><th>Out</th><th>Anchor / idea</th><th>Graphic</th><th>Transition</th><th>Quote</th><th></th></tr>`;
 (c.beats||[]).forEach((b,i)=>{h+=`<tr>
 <td><input type="number" step="0.1" data-b="${i}" data-f="t0" value="${b.t0||0}"></td>
@@ -112,6 +120,7 @@ h+=`<div class="card"><h3>Branding and scrolling text</h3><div class="grid two">
 <div class="field"><label>Speed</label><input type="number" data-tk="speed" value="${tk.speed||70}"></div>
 </div></div>`;
 view.innerHTML=h;
+if(c.segments)bindSegments(c,idx);
 view.querySelectorAll('[data-k]').forEach(e=>e.onchange=()=>{
  const k=e.dataset.k;c[k]=e.type==='checkbox'?e.checked:(e.type==='number'?e.valueAsNumber:e.value);
  if(k==='tags_text'){c.tags=e.value.split(',').map(x=>x.trim()).filter(Boolean);delete c.tags_text}
@@ -157,10 +166,22 @@ def main():
     types = TYPES
     transitions = ["push", "fade", "whip", "whipV", "glitch", "flash", "iris", "zoom",
                    "reveal", "slide", "blur", "pop", "up", "down", "cut"]
+    sources, candidates = {}, {}
+    idx_path = os.path.join(work, "content_index.json")
+    if os.path.exists(idx_path):
+        try:
+            idx = json.load(open(idx_path, encoding="utf-8"))
+            sources = {s.get("id"): s for s in idx.get("sources", []) if s.get("id")}
+            top = idx.get("windows", [])[:160]
+            candidates = {str(i): top for i in range(len(data.get("clips", [])))}
+        except Exception:
+            sources, candidates = {}, {}
     html = (HTML.replace("__DATA__", json.dumps(data, ensure_ascii=False))
                 .replace("__STYLES__", json.dumps(available_styles(work)))
                 .replace("__TYPES__", json.dumps(types))
-                .replace("__TRANSITIONS__", json.dumps(transitions)))
+                .replace("__TRANSITIONS__", json.dumps(transitions))
+                .replace("__SOURCES__", json.dumps(sources, ensure_ascii=False))
+                .replace("__CANDIDATES__", json.dumps(candidates, ensure_ascii=False)))
     out = a.out or os.path.join(work, "clip_plan.html")
     with open(out, "w", encoding="utf-8") as f:
         f.write(html)

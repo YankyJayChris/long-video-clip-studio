@@ -3,17 +3,17 @@
 ## Style card
 Name: Creator Motion Graphics
 Family: Kinetic Type
-Look: The high-energy business-creator edit: huge condensed caps slamming in word by word, a yellow serif accent on the one word that matters, highlighter swipes, hand-drawn circles and arrows, tilted browser and phone mockups, rolling green counters, film grain and light leaks on near-black.
-How it explains: Every idea gets its own beat: words land on the beat with punch zooms and shake, the wrong idea gets a red strike and a stamp, proof appears as code-drawn mockups, the key number rolls up and locks with a boom, and whip pans, RGB glitches and flash cuts carry you between scenes.
+Look: A high-energy creator edit layered over real footage. Huge condensed caps slam in word by word, one yellow accent word, highlighter swipes, hand-drawn circles and arrows, tilted mockups and rolling green counters. In clip-series mode the source video fills the frame; only a translucent shade or small glass card sits behind the type.
+How it explains: Every idea gets a short beat (max 6.5s). Words land on the spoken phrase, one focal emphasis at a time, the wrong idea gets a quick red strike, proof appears in a small side card, and hard cuts/fades carry you between scenes.
 
 ## The look
-- Surface: a near-black editing-room background with slow warm and cool glows, a faint drifting grid, a vignette and film grain stepped at 24 fps. Run background() and finishing() on every frame at the reference’s strength.
+- Surface: footage first. Cover-fit the source video; add a translucent top/bottom shade or glass card only where text needs contrast. Never repaint the full frame black in a non-full layout. The near-black editing-room surface is only for full-graphic scenes.
 - Type: Anton in caps for statements, set big (80 to 220 px). Instrument Serif italic in yellow for the one soft or emotional phrase. Inter for labels and small supporting lines. At most one yellow word per line; green only for money and growth numbers; red only for the wrong idea.
 - How things appear: words slam in one at a time (large and blurred, settling with an expo ease). Cards, chips and pills pop with overshoot. Mockups swing in with a 3D tilt (drawYaw) or slide up from below.
 - Emphasis: punch zoom plus shake on the hardest words; a yellow highlighter swipe that turns the word dark; a hand-drawn circle and arrow onto the thing that matters; a red strike-through for the wrong idea; a stamp for a flat rejection.
 - Numbers: a rolling counter in green with a glow. When it locks: a boom, a white flash, a light leak and spark streaks.
 - Proof shots: stylized mockups drawn in code (browser pages, phone chats, dashboards, cards) with invented, generic names. No real logos, brand names or real people, and nothing that would pass as a real receipt or a real message. Label figures as examples when they are illustrative.
-- Scene changes: every new idea gets a cut, rotating between whip pans with motion blur, RGB glitches and flash cuts. Inside a scene keep things continuous: lines stack, shift up, get struck out, and new lines arrive.
+- Scene changes: every new idea gets a clean cut or short fade. Inside a scene keep things continuous: lines stack, shift up, get struck out, and new lines arrive. Whip/glitch/flash only in full-graphic scenes.
 - Chrome: a small topic label at the top left, plus a STEP pill only when the content is a real sequence.
 - Pace: the hook lands in under 2 seconds, something new happens every 0.5 to 1.5 seconds, and the takeaway holds about 1.5 seconds at the end.
 

@@ -8,6 +8,12 @@ import argparse
 import json
 import os
 import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+from common import die  # noqa: E402
 
 STOP = set("""a an the and or but if then than so of to in on at for from with by about
 into over after before is are was were be been being it its this that these those
@@ -226,7 +232,9 @@ def make_beats(words, s, e, terms, primary, insights=None):
     sents = timed_sentences(words, s, e)
     if not sents:
         return []
-    target = max(2, min(7, int((e - s) / 45) + 1))
+    # One new idea every ~35s, and no graphic card longer than ~6.5s. A long
+    # static statement is the most common reason a clip feels unwatchable.
+    target = max(3, min(9, int((e - s) / 35) + 2))
     if len(sents) > target:
         scored = []
         for idx, sent in enumerate(sents):
@@ -237,6 +245,7 @@ def make_beats(words, s, e, terms, primary, insights=None):
     else:
         picked = list(range(len(sents)))
     beats = []
+    prev_end = 0.0
     for i in picked:
         sent = sents[i]
         text = " ".join(w["w"] for w in sent).strip()
@@ -245,20 +254,29 @@ def make_beats(words, s, e, terms, primary, insights=None):
         gtype = suggest_graphic(toks)
         if gtype == "split" and primary != "split" and len(beats) == 0:
             gtype = primary
-        t0 = max(0.0, a - s - 0.2)
-        t1 = min(e - s, b - s + 1.2)
-        if t1 - t0 < 8:
-            mid = (t0 + t1) / 2
-            t0 = max(0.0, mid - 6)
-            t1 = min(e - s, t0 + 12)
-        if t1 <= t0:
+        t0 = max(0.0, a - s - 0.1)
+        t1 = min(e - s, b - s + 0.8)
+        if t1 - t0 < 2.5:
+            mid = (a + b) / 2 - s
+            t0 = max(0.0, mid - 1.5)
+            t1 = min(e - s, mid + 1.5)
+        if t1 - t0 > 6.5:
+            t1 = t0 + 6.5
+        if t0 < prev_end + 0.6:
+            t0 = min(max(0.0, e - s - 2.5), prev_end + 0.8)
+            t1 = min(e - s, t0 + 6.5)
+        if t1 - t0 < 2.0 or t0 >= e - s:
             continue
         anchor_text = " ".join(text.split()[:6]) if gtype in HEADLINE_TYPES else text[:180]
+        transitions = ["fade", "cut", "reveal", "push", "fade", "slide", "cut", "iris"]
+        transition = transitions[i % len(transitions)]
+        if gtype.startswith("creator_"):
+            transition = "fade" if len(beats) % 2 == 0 else "cut"
         beat = {"t0": round(t0, 2), "t1": round(t1, 2), "anchor": anchor_text,
                 "type": gtype, "quote": text[:120] if gtype in ("quote", "kinetic", "logo_bug") else "",
-                "transition": ["push", "fade", "whip", "glitch", "flash", "iris", "zoom", "reveal"][i % 8],
-                "duration": round(t1 - t0, 1)}
+                "transition": transition, "duration": round(t1 - t0, 1)}
         beats.append(enrich_beat(beat, insights, s, e))
+        prev_end = t1
     return beats
 
 
@@ -334,6 +352,160 @@ def make_clips(work, words, windows, style, min_dur, max_dur, intro_outro=False,
     return clips
 
 
+def dedupe_key(text):
+    return " ".join(re.findall(r"[a-z0-9]+", str(text or "").lower())[:10])
+
+
+def plan_library(lib, count, min_dur, max_dur, max_sources, style, aspect, layout, pip,
+                 intro_outro, brand, theme):
+    """Plan standalone videos from the best matching windows across all indexed sources."""
+    idx_path = os.path.join(lib, "content_index.json")
+    if not os.path.exists(idx_path):
+        die("content_index.json not found. Run index_sources.py first.")
+    data = json.load(open(idx_path, encoding="utf-8"))
+    windows = [w for w in data.get("windows", []) if float(w.get("duration", 0)) >= 5]
+    if not windows:
+        die("the content index has no usable windows")
+    sources = {s.get("id"): s for s in data.get("sources", [])}
+    terms_global = data.get("terms", [])
+    transitions = ["push", "fade", "whip", "glitch", "flash", "iris", "zoom", "reveal"]
+    used = set()
+    clips = []
+    target = (min_dur + max_dur) / 2.0
+
+    for i in range(max(1, int(count))):
+        chosen, chosen_sources, total = [], set(), 0.0
+        for w in windows:
+            key = dedupe_key(w.get("text", ""))
+            if key in used:
+                continue
+            sid = w.get("source_id")
+            if sid in chosen_sources and len(chosen_sources) >= max_sources:
+                continue
+            if len(chosen) >= 10:
+                break
+            if total and total + float(w.get("duration", 0)) > max_dur + 8:
+                continue
+            chosen.append(dict(w))
+            used.add(key)
+            chosen_sources.add(sid)
+            total += float(w.get("duration", 0))
+            if total >= target * 0.85:
+                break
+        if not chosen:
+            break
+
+        chosen.sort(key=lambda w: (-float(w.get("score", 0)), w.get("source_id", ""), w.get("source_in", 0)))
+        ordered, pool, last = [], list(chosen), None
+        while pool:
+            nxt = next((w for w in pool if w.get("source_id") != last), pool[0])
+            ordered.append(nxt)
+            last = nxt.get("source_id")
+            pool.remove(nxt)
+        chosen = ordered
+
+        if total > max_dur:
+            overflow = total - max_dur
+            tail = chosen[-1]
+            kept = max(8.0, float(tail.get("duration", 0)) - overflow)
+            if kept < float(tail.get("duration", 0)):
+                tail["source_out"] = round(float(tail.get("source_in", 0)) + kept, 2)
+                tail["duration"] = round(kept, 2)
+                total = sum(float(w.get("duration", 0)) for w in chosen)
+
+        segments, beats, cursor = [], [], 0.0
+        for j, w in enumerate(chosen, 1):
+            dur = float(w.get("duration", 0))
+            source = sources.get(w.get("source_id"), {})
+            segments.append({
+                "order": j,
+                "source_id": w.get("source_id"),
+                "source_file": w.get("source_file") or source.get("file", ""),
+                "source_label": w.get("source_label") or source.get("label", ""),
+                "source_work": w.get("source_work") or source.get("work", ""),
+                "source_in": w.get("source_in"),
+                "source_out": w.get("source_out"),
+                "time_base": w.get("time_base", "cleaned"),
+                "duration": round(dur, 2),
+                "why_matched": w.get("why_matched", ""),
+                "text": str(w.get("text", ""))[:320],
+            })
+            gtype = suggest_graphic(w.get("terms", []))
+            base_beat = {"t0": round(cursor, 2), "t1": round(cursor + dur, 2),
+                         "anchor": " ".join(str(w.get("text", "")).split()[:8]),
+                         "type": gtype, "quote": "",
+                         "transition": ("fade" if gtype.startswith("creator_") else transitions[j % len(transitions)]),
+                         "duration": round(dur, 2), "source_id": w.get("source_id")}
+            ins = w.get("insights", {}) or {}
+            if ins.get("numbers"):
+                row = ins["numbers"][0]
+                base_beat["number"] = row.get("value")
+                base_beat["number_text"] = row.get("text", "")
+                base_beat["quote"] = str(row.get("context", ""))[:120]
+            if ins.get("comparisons"):
+                row = ins["comparisons"][0]
+                base_beat["left"] = row.get("left", "")
+                base_beat["right"] = row.get("right", "")
+            if ins.get("lists"):
+                base_beat["items"] = ins["lists"][0].get("items", [])
+            if ins.get("questions"):
+                base_beat["anchor"] = str(ins["questions"][0].get("text", base_beat["anchor"]))[:180]
+            if ins.get("quotes") and not base_beat["quote"]:
+                base_beat["quote"] = str(ins["quotes"][0].get("text", ""))[:120]
+            # A multi-source segment can be a minute long. Split it into short
+            # editable graphic scenes so text never sits unchanged for a minute.
+            nsub = max(1, int((dur + 5.9) // 6.0))
+            for k in range(nsub):
+                sub = dict(base_beat)
+                a = cursor + dur * k / nsub
+                b = cursor + dur * (k + 1) / nsub
+                sub["t0"], sub["t1"] = round(a, 2), round(b, 2)
+                sub["duration"] = round(b - a, 2)
+                if k:
+                    sub["quote"] = ""
+                beats.append(sub)
+            cursor += dur
+
+        first = chosen[0]
+        terms = list(first.get("terms", []))[:8] or list(terms_global)[:8]
+        title = make_title(" ".join(str(first.get("text", "")).split()[:12]), terms)
+        hook = str(first.get("text", ""))[:200]
+        labels = sorted(set(s.get("source_label") or s.get("source_id") for s in segments))
+        desc = (hook + "\n\n" if hook else "")
+        desc += ("A standalone video assembled from matching passages across the source library. "
+                 "All timing, graphics, captions and source ranges remain editable.\n\n")
+        desc += "Sources: " + ", ".join(str(x) for x in labels)
+        if theme:
+            desc += "\nTheme: " + theme
+        slug = f"{i + 1:02d}_" + re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:42]
+        clip = {
+            "enabled": True, "slug": slug, "title": title, "hook": hook,
+            "description": desc, "tags": list(dict.fromkeys(terms + ["motivation", "inspirational", "key ideas"])),
+            "style": suggest_style(terms, style), "visibility": "Unlisted", "aspect": aspect,
+            "pip_corner": "auto", "pip": pip, "layout": layout,
+            "subtitle": {"position": "bottom", "size": 68, "color": "#ffffff",
+                         "highlight": "#f2c14e", "bg": True, "align": "center", "animation": "pop"},
+            "ticker": {"enabled": False, "text": "", "position": "bottom", "speed": 70},
+            "brand": brand, "source_id": segments[0]["source_id"],
+            "source_in": segments[0]["source_in"], "source_out": segments[-1]["source_out"],
+            "time_base": "cleaned", "segments": segments,
+            "source_labels": labels, "target_duration": [min_dur, max_dur],
+            "estimated_duration": round(total, 2), "beats": beats,
+        }
+        if intro_outro:
+            intro = {"t0": 0.0, "t1": min(2.2, total * 0.08), "type": "channel_intro",
+                     "anchor": brand or title, "quote": "", "brand": brand, "transition": "fade"}
+            outro = {"t0": max(1.0, total - min(3.0, total * 0.08)), "t1": total,
+                     "type": "channel_outro", "anchor": brand or title,
+                     "quote": "Watch the next video to keep going.", "brand": brand, "transition": "fade"}
+            beats = [intro] + [b for b in beats if b.get("t0", 0) >= intro["t1"] and b.get("t1", 0) <= outro["t0"]] + [outro]
+            clip["beats"] = beats
+        clips.append(clip)
+
+    return {"mode": "library", "work": lib, "theme": theme or "", "time_base": "cleaned",
+            "sources": sources, "count": len(clips), "clips": clips}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("work")
@@ -349,8 +521,20 @@ def main():
     ap.add_argument("--layout", default="auto",
                     help="auto, pip, overlay, split, video-left, graphic-right, video-right or full")
     ap.add_argument("--pip", default="auto", choices=["auto", "on", "off"], help="use PiP on graphic beats")
+    ap.add_argument("--library", action="store_true", help="plan from WORK/content_index.json across many sources")
+    ap.add_argument("--theme", default="", help="theme request used by cross-source planning")
+    ap.add_argument("--max-sources", type=int, default=3, help="maximum distinct sources per output video")
     a = ap.parse_args()
     work = os.path.abspath(a.work)
+    if a.library:
+        plan = plan_library(work, a.count, a.min_duration, a.max_duration, a.max_sources,
+                            a.style, a.aspect, a.layout, a.pip, a.intro_outro, a.brand, a.theme)
+        out = os.path.join(work, "clip_plan.json")
+        json.dump(plan, open(out, "w", encoding="utf-8"), indent=2, ensure_ascii=False)
+        print(json.dumps({"plan": out, "mode": "library", "clips": len(plan["clips"]),
+                          "durations": [c.get("estimated_duration") for c in plan["clips"]]},
+                         indent=2, ensure_ascii=False))
+        return
     tr = json.load(open(os.path.join(work, "transcript.json"), encoding="utf-8"))
     words = tr["words"]
     topics = json.load(open(a.topics, encoding="utf-8")) if a.topics else None

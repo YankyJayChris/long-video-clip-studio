@@ -56,7 +56,11 @@ async def decode_frames(cut, fps, n0, count, w, h):
     """Yield JPEG bytes for `count` frames of the cut footage starting at frame n0."""
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg", "-v", "error", "-ss", f"{n0 / fps:.6f}", "-i", cut, "-frames:v", str(count),
-        "-vf", f"scale={w}:{h}:flags=bicubic", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "2", "-",
+        # Preserve the source aspect ratio. FOOTAGE.draw() cover-fits the
+        # decoded frame around the detected subject; stretching here is what
+        # produced distorted people and black/pillarboxed frames.
+        "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=bicubic,setsar=1",
+        "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "2", "-",
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     buf = bytearray()
     got = 0
@@ -123,7 +127,9 @@ async def stills(page, cut, times, w, h, work):
     os.makedirs(os.path.join(work, "stills"), exist_ok=True)
     paths = []
     for t in times:
-        p = run(["ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", cut, "-frames:v", "1", "-vf", f"scale={w}:{h}", "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "2", "-"])
+        p = run(["ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", cut, "-frames:v", "1",
+                 "-vf", f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=bicubic,setsar=1",
+                 "-f", "image2pipe", "-c:v", "mjpeg", "-q:v", "2", "-"])
         b64 = base64.b64encode(p.stdout).decode() if p.stdout else None
         png = base64.b64decode(await page.evaluate("([t, b]) => window.__renderStill(t, b)", [t, b64]))
         path = os.path.join(work, "stills", f"still_{t:08.2f}.png")

@@ -7,16 +7,20 @@ A portable AI-agent skill that turns one long video **or audio file** into a bat
 - 🎼 **Background music**: Add background music tracks at adjustable volume
 - 🎨 **Auto logo detection**: Automatically finds logo.png/jpg/svg in your project folder
 - ✨ **Content intelligence**: Graphics use real numbers, comparisons, lists and quotes from the transcript
-- 🔍 **Visual QA**: Automatic checks for short beats, overlaps, clipped headlines and blank frames
+- 🔍 **Visual QA**: Checks short beats, overlaps, clipped headlines, blank frames and black-heavy/footage-hidden frames
+- 🎬 **Footage-first compositing**: Cover-fit scaling, translucent overlays, short 2–6.5s word-timed graphic beats and readable two-line captions
+- 🚫 **No meaningless overlays**: Random word fragments are never turned into graphics; overlays appear only when the plan supplies a deliberate statement, otherwise footage + subtitles only
+- 🧱 **Black-bar cleanup**: Detects and crops baked-in letterbox/pillarbox padding before scaling
 - 🧹 **Stutter cleanup**: Optional removal of repeated words, filled pauses and false starts
 - 📁 **Smart project structure**: All files stay in your project folder (Desktop/Documents), not buried in system directories
+- 🗂️ **Multi-source library mode**: Feed in many videos and create clips that mix matching passages from all of them
 
 It does the whole job with a universal set of scripts:
 
 1. Transcribes the long video locally with Whisper.
 2. Removes long silences and optional mistakes.
 3. Mines the source video for frames, palettes, quotes and short loops.
-4. Plans several graphic beats per clip from the topic/transcript.
+4. Plans short beat windows (max 6.5s each) from the topic/transcript, then remaps them to exact spoken word times. No overlay text is generated unless the approved plan supplies a deliberate `statement`.
 5. Shows an interactive approval page for clips, timing, layout, style, subtitles, logo, ticker and metadata.
 6. Extracts every clip from the cleaned master in the source-video folder.
 7. Generates `story.js` for each clip from one universal script — no per-video coding.
@@ -150,6 +154,41 @@ Add my logo from assets/logo.png and background music at 10% volume.
 The agent stops at `clip_plan.html` for approval. Say "approved" in chat, or make changes in the page and
 export `clip_plan_approved.json`. The agent then prepares and renders everything.
 
+## Multi-source library mode
+
+Use this when you have many separate videos and want one or more videos assembled from matching passages
+across all of them.
+
+```text
+Use long-video-clip-studio in library mode on all videos in "/path/to/videos".
+Make 10 motivational videos of 3–5 minutes. Mix at most 3 sources per video.
+Theme: inspirational videos about discipline, failure and success.
+```
+
+Or from the agent, in one line:
+
+```bash
+python scripts/run_library_pipeline.py --sources-dir "/path/to/videos" \
+  --work "$HOME/Desktop/my-library" --theme "motivational videos about discipline" \
+  --count 10 --min-duration 180 --max-duration 300 --max-sources 3
+```
+
+The skill:
+
+1. gives each source its own workspace under `<library>/sources/`;
+2. transcribes and cleans every source;
+3. builds `<library>/content_index.json` with timed idea windows;
+4. matches windows to your theme across all sources;
+5. writes `clip_plan.html` with editable source segments, in/out times, match reasons and swap buttons;
+6. assembles each approved video from its segments before applying the existing graphics engine.
+
+You can also create the library folder first:
+
+```bash
+python scripts/setup_project.py --name "my-library" --location ~/Desktop \
+  --videos "talk1.mp4" "talk2.mp4" "talk3.mp4"
+```
+
 **Project outputs** (all stay in your project folder):
 
 ```text
@@ -157,6 +196,13 @@ export `clip_plan_approved.json`. The agent then prepares and renders everything
 <project>/output/<video name>_clips/<slug>/        cut.mp4, story.js, final.mp4, metadata.txt
 <project>/output/<video name>_clips/series_manifest.json
 <project>/output/<video name>_clips/youtube_upload_manifest.json
+
+# Library mode
+<library>/sources/<source id>/                      per-source transcript and cleaned master
+<library>/content_index.json                        all timed idea windows and match scores
+<library>/clip_plan.html                            editable multi-segment approval page
+<library>/output/<library name>_clips/<slug>/       assembled cut.mp4, story.js, final.mp4
+<library>/output/<library name>_clips/youtube_upload_manifest.json
 ```
 
 **Logo**: Place `logo.png`, `logo.jpg`, or `logo.svg` in `<project>/assets/` or project root - it's auto-detected.
@@ -198,7 +244,9 @@ style and copies the logo for use in lower-thirds, logo bugs and podcast layouts
 
 For the Nafay 3D **Pop Info** illustrated style, read `references/pop-info-guide.md`. For the supplied
 **Creator Motion Graphics** reference, read `references/creator-motion-guide.md`. Both workflows ask for the
-topic and word-level timing if missing, create a storyboard first and wait for approval.
+topic and word-level timing if missing, create a storyboard first and wait for approval. In clip-series mode
+Creator graphics are footage overlays, not full-frame near-black scenes: the source video stays visible and
+text changes every 1.5–2.5 seconds.
 
 ## Built-in styles
 
@@ -207,7 +255,7 @@ topic and word-level timing if missing, create a storyboard first and wait for a
 
 ## Notes
 
-- 16:9 sources are best; other ratios are center-cropped to the design canvas.
+- Any source aspect ratio works: frames are cover-fitted around the detected subject, never stretched or pillarboxed.
 - 9:16 uses a native portrait design space with a subject-aware video band and graphics below.
 - **Audio-only mode**: Automatically detected for .mp3, .wav, .m4a, .aac, .ogg, .flac files. Creates graphics-only videos with colored backgrounds.
 - Speaker detection uses OpenCV if available; otherwise it falls back to motion centroids. Skipped for audio-only.
@@ -215,6 +263,7 @@ topic and word-level timing if missing, create a storyboard first and wait for a
 - A 3–5 minute clip on a laptop can take several minutes to render.
 - The first Whisper run takes longest because of the model download.
 - **Background music**: Loops automatically, mixes at specified volume (default 15%) and is ducked under speech.
+- **Library segment times**: In multi-source plans, source in/out values are on each source's cleaned master so segment order and cuts stay exact.
 - **Logo detection**: Checks project folder and assets/ for logo.png, logo.jpg, logo.svg, logo.gif (case-insensitive).
 
 ## Audio-Only Workflow

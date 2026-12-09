@@ -38,6 +38,57 @@ def load_audio(src):
     return np.frombuffer(p.stdout, dtype=np.float32).reshape(-1, 2)
 
 
+def detect_bars(src, info):
+    """Detect baked-in black letterbox/pillarbox bars and return a crop rect.
+
+    Many archival clips are 4:3 footage padded into a 16:9 container. Simply
+    cover-fitting keeps the black padding. Sampling several frames and cropping
+    the persistent dark border restores a full-frame picture.
+    """
+    W, H = int(info.get("width", 0)), int(info.get("height", 0))
+    dur = float(info.get("duration", 0) or 0)
+    if W < 160 or H < 90:
+        return None
+    sw, sh = 160, 90
+    samples = []
+    for pct in (0.12, 0.28, 0.44, 0.60, 0.76, 0.92):
+        ss = max(0.0, dur * pct - 0.5) if dur else 0.0
+        p = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{ss:.3f}", "-i", src, "-frames:v", "1",
+                            "-vf", f"scale={sw}:{sh}", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if p.returncode == 0 and len(p.stdout) >= sw * sh:
+            samples.append(np.frombuffer(p.stdout[:sw * sh], dtype=np.uint8).reshape(sh, sw).astype(np.float32))
+    if len(samples) < 3:
+        return None
+    col_dark = np.mean([s.mean(axis=0) < 18 for s in samples], axis=0)
+    row_dark = np.mean([s.mean(axis=1) < 18 for s in samples], axis=0)
+    need = 0.8
+    left = 0
+    while left < sw // 3 and col_dark[left] >= need:
+        left += 1
+    right = sw
+    while right > sw - sw // 3 and col_dark[right - 1] >= need:
+        right -= 1
+    top = 0
+    while top < sh // 3 and row_dark[top] >= need:
+        top += 1
+    bottom = sh
+    while bottom > sh - sh // 3 and row_dark[bottom - 1] >= need:
+        bottom -= 1
+    if left == 0 and right == sw and top == 0 and bottom == sh:
+        return None
+    x0 = int(round(left * W / sw / 2) * 2)
+    x1 = int(round(right * W / sw / 2) * 2)
+    y0 = int(round(top * H / sh / 2) * 2)
+    y1 = int(round(bottom * H / sh / 2) * 2)
+    cw, ch = max(64, x1 - x0), max(64, y1 - y0)
+    # Reject tiny false positives from a dark logo or a single noisy edge.
+    if cw < W * 0.55 or ch < H * 0.55:
+        return None
+    return {"w": cw, "h": ch, "x": min(x0, W - cw), "y": min(y0, H - ch),
+            "source": f"{W}x{H}", "removed": [x0, W - x1, y0, H - y1]}
+
+
 def silent_runs(audio, min_gap):
     """Energy-based pause finder. Returns [(start, end)] in seconds of quiet stretches >= min_gap."""
     hop = SR // 100  # 10 ms
@@ -162,12 +213,8 @@ def remap_words(words, gone, frames, fps):
     return out, t_out
 
 
-def render_cut(src, work, frames, fps, W, H, audio):
-    # video: constant frame rate, then keep only the planned frame ranges
-    expr = "+".join(f"between(n,{a},{b - 1})" for a, b in frames)
-    vf = f"[0:v]fps={fps},scale={W}:{H}:force_original_aspect_ratio=increase:flags=bicubic,crop={W}:{H},setsar=1,select='{expr}',setpts=N/({fps}*TB)[v]"
-    open(os.path.join(work, ".cut_filter.txt"), "w").write(vf)
-    # audio: slice by the same frame grid, 6 ms fades at every join so there are no clicks
+def render_cut(src, work, frames, fps, W, H, audio, crop=None):
+    # Audio: slice by the same frame grid, 6 ms fades at every join so there are no clicks.
     parts, f = [], int(SR * 0.006)
     ramp = np.linspace(0, 1, f, dtype=np.float32)[:, None]
     for a, b in frames:
@@ -187,9 +234,37 @@ def render_cut(src, work, frames, fps, W, H, audio):
         wv.setsampwidth(2)
         wv.setframerate(SR)
         wv.writeframes((pcm * 32767).astype("<i2").tobytes())
-    run(["ffmpeg", "-v", "error", "-y", "-i", src, "-i", wav, "-filter_complex", open(os.path.join(work, ".cut_filter.txt")).read(), "-map", "[v]", "-map", "1:a",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-pix_fmt", "yuv420p", "-r", str(fps),
-         "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "cut.mp4"], cwd=work)
+
+    # Video: a single select expression with hundreds of ranges can exceed ffmpeg's
+    # filter graph limit on long recordings. Render bounded batches, then concatenate.
+    batch_size = 80
+    chunk_dir = os.path.join(work, ".cut_chunks")
+    os.makedirs(chunk_dir, exist_ok=True)
+    chunks = []
+    for i in range(0, len(frames), batch_size):
+        batch = frames[i:i + batch_size]
+        expr = "+".join(f"between(n,{a},{b - 1})" for a, b in batch)
+        crop_filter = ""
+        if crop:
+            crop_filter = (f"crop={crop['w']}:{crop['h']}:{crop['x']}:{crop['y']},")
+        vf = (f"[0:v]fps={fps},{crop_filter}scale={W}:{H}:force_original_aspect_ratio=increase:"
+              f"flags=bicubic,crop={W}:{H},setsar=1,select='{expr}',setpts=N/({fps}*TB)[v]")
+        chunk = os.path.join(chunk_dir, f"chunk_{i // batch_size:04d}.mp4")
+        run(["ffmpeg", "-v", "error", "-y", "-i", src, "-an", "-filter_complex", vf,
+             "-map", "[v]", "-c:v", "libx264", "-preset", "veryfast", "-crf", "16",
+             "-pix_fmt", "yuv420p", "-r", str(fps), chunk], cwd=work)
+        chunks.append(chunk)
+    if not chunks:
+        die("no video ranges to render")
+    list_path = os.path.join(chunk_dir, "chunks.txt")
+    with open(list_path, "w", encoding="utf-8") as fh:
+        for chunk in chunks:
+            fh.write("file '" + os.path.abspath(chunk).replace("'", "'\\''") + "'\n")
+    silent = os.path.join(chunk_dir, "silence.mp4")
+    run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", list_path,
+         "-c", "copy", silent], cwd=work)
+    run(["ffmpeg", "-v", "error", "-y", "-i", silent, "-i", wav, "-map", "0:v:0", "-map", "1:a",
+         "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", "cut.mp4"], cwd=work)
 
 
 def main():
@@ -269,10 +344,16 @@ def main():
         return
     H = out_height(info["height"], st.get("height"))
     W = int(round(H * 16 / 9 / 2) * 2)
-    if info["width"] / max(1, info["height"]) < 1.6:
+    crop = detect_bars(src, info)
+    json.dump({"detected": bool(crop), "crop": crop or {}},
+              open(os.path.join(work, "letterbox.json"), "w", encoding="utf-8"), indent=2)
+    if crop:
+        save_state(work, letterbox_crop=crop)
+        print(f"detected baked-in black bars; cropping {crop['w']}x{crop['h']} at {crop['x']},{crop['y']} before scaling", flush=True)
+    if info["width"] / max(1, info["height"]) < 1.6 and not crop:
         print("note: this video is not 16:9, so it is center-cropped to 16:9 (vertical video support is planned).")
     print(f"rendering cut.mp4: {duration:.1f}s -> {new_len:.1f}s, {W}x{H} @ {fps}fps", flush=True)
-    render_cut(src, work, frames, fps, W, H, audio)
+    render_cut(src, work, frames, fps, W, H, audio, crop)
     ew, elen = remap_words(words, gone, frames, fps)
     json.dump({"language": tr.get("language"), "duration": round(elen, 3), "words": ew}, open(os.path.join(work, "transcript_edited.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=0)
     write_txt(os.path.join(work, "transcript_edited.txt"), ew, elen, "Transcript of the EDITED video (cut.mp4). Time your graphics to these times.", note="wN = word index in transcript_edited.json.")

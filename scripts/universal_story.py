@@ -27,6 +27,7 @@ var FOCUS_Y = (SUBJECT_FOCUS && SUBJECT_FOCUS.y != null) ? SUBJECT_FOCUS.y : 0.3
 var PAL = __PAL__;
 var BEATS = __BEATS__;
 var CAPS = __CAPS__;
+var BURSTS = __BURSTS__;
 var SUB = __SUB__;
 var TICKER = __TICKER__;
 var LOGO_SRC = __LOGO_SRC__;
@@ -411,60 +412,144 @@ function uBigLabel(c,s,x,y,px,col,align,w,fam){
   while(c.measureText(txt).width>1120&&p>28){ p-=6; uBigFont(c,p,fam,w||800); }
   c.fillStyle=col||C.ink; c.textAlign=align||'left'; c.textBaseline='middle'; c.fillText(txt,x,y); c.restore();
 }
-function drawCreatorKinetic(c,t,b,u){
-  c.save(); c.fillStyle='#09090a'; c.fillRect(0,0,1280,720); c.restore();
-  var parts=String(b.anchor||b.quote||'BIG IDEA').toUpperCase().split(/\s+/).filter(Boolean).slice(0,6);
+// Footage-first helpers. Creator graphics are overlays: they never repaint the
+// whole frame in a non-full layout, so the speaker and the source context stay
+// visible. A translucent top/bottom shade gives text contrast without black.
+function uShade(c,top,bottom){
+  var g=c.createLinearGradient(0,0,0,CH);
+  g.addColorStop(0,'rgba(3,5,9,0)');
+  g.addColorStop(Math.max(0.02,top),'rgba(3,5,9,0.58)');
+  g.addColorStop(Math.min(0.98,bottom),'rgba(3,5,9,0.62)');
+  g.addColorStop(1,'rgba(3,5,9,0)');
+  c.save(); c.fillStyle=g; c.fillRect(0,0,CW,CH); c.restore();
+}
+function uGlass(c,x,y,w,h,r){
+  c.save(); c.fillStyle='rgba(10,14,20,0.54)'; uRR(c,x,y,w,h,r||18); c.fill();
+  c.strokeStyle='rgba(255,255,255,0.18)'; c.lineWidth=1.5; uRR(c,x,y,w,h,r||18); c.stroke(); c.restore();
+}
+function uKeyWords(s,n,maxw){
+  var parts=String(s||'').toUpperCase().split(/\s+/).filter(Boolean).slice(0,n||6);
   var rows=[],cur='';
-  parts.forEach(function(w){ if((cur+' '+w).trim().length>13&&cur){rows.push(cur);cur=w;}else cur=(cur+' '+w).trim(); });
-  if(cur)rows.push(cur);
-  rows.slice(0,3).forEach(function(line,ri){
-    var words=line.split(' '),sizes=words.map(function(){return 96;});
-    var widths=words.map(function(w,i){ c.save(); uBigFont(c,sizes[i]); var ww=c.measureText(w).width; c.restore(); return ww; });
-    var tot=widths.reduce(function(a,x){return a+x;},0)+30*(words.length-1),x=640-tot/2,y=250+ri*150;
-    words.forEach(function(w,i){
-      var st=u-ri*0.7-i*0.16, p=uEase(sp(st,0,0.18)); if(p<=0)return;
-      var sc=1.5-0.5*p; c.save(); c.translate(x+widths[i]/2,y); c.scale(sc,sc); c.globalAlpha=Math.min(1,p*2.5);
-      if(p<1)c.filter='blur('+((1-p)*9).toFixed(1)+'px)';
-      uBigLabel(c,w,0,0,sizes[i],i===words.length-1?'#ffd60a':'#f4f1ea','center',800);
-      c.restore(); x+=widths[i]+30;
-    });
-  });
-  var q=uEase(sp(u,1.5,2.1)); c.save(); c.globalAlpha=q; c.fillStyle='#ffd60a'; uRR(c,250,650,780,10,5); c.fill(); c.restore();
+  parts.forEach(function(w){ if((cur+' '+w).trim().length>(maxw||14)&&cur){rows.push(cur);cur=w;}else cur=(cur+' '+w).trim(); });
+  if(cur)rows.push(cur); return rows.slice(0,2);
+}
+function uStatement(c,line,x,y,px,accent,align){
+  var words=String(line||'').split(/\s+/).filter(Boolean);
+  c.save(); uBigFont(c,px,'"Anton", Impact, sans-serif',800); c.textAlign=align||'center'; c.textBaseline='middle';
+  c.shadowColor='rgba(0,0,0,0.72)'; c.shadowBlur=22; c.shadowOffsetY=4;
+  var widths=words.map(function(w){return c.measureText(w+' ').width;});
+  var total=widths.reduce(function(a,b){return a+b;},0);
+  var start=align==='center'?x-total/2:x;
+  words.forEach(function(w,i){ c.fillStyle=(i===words.length-1)?(accent||'#ffd60a'):'#f6f3ec'; c.fillText(w,start,y); start+=widths[i]; });
+  c.restore();
+}
+function drawCreatorKinetic(c,t,b,u){
+  uShade(c,0.05,0.52);
+  var rows=uKeyWords(b.anchor||b.quote||'BIG IDEA',6,14);
+  // Wrap instead of clamping: a legacy long beat still gets a new burst every
+  // 2.1s instead of showing one statement and then going blank.
+  var cycle=2.1, idx=Math.floor(u/cycle)%rows.length, local=u%cycle;
+  var p=uEase(sp(local,0,0.22)), fade=1-uEase(sp(local,1.55,2.05));
+  if(p<=0||fade<=0)return;
+  var px=VERT?84:(rows[idx].length>12?82:104), y=Math.round(CH*0.29);
+  var bw=Math.min(VERT?620:900,Math.max(VERT?360:480,rows[idx].length*(VERT?20:16)));
+  c.save(); c.globalAlpha=fade*0.82; uGlass(c,CW/2-bw/2,y-58,bw,116,18); c.restore();
+  c.save(); c.globalAlpha=fade;
+  var sc=1.12-0.12*p; c.translate(CW/2,y); c.scale(sc,sc); c.translate(-CW/2,-y);
+  if(p<1)c.filter='blur('+((1-p)*7).toFixed(1)+'px)';
+  uStatement(c,rows[idx],CW/2,y,px,'#ffd60a','center');
+  c.restore();
+  var q=uEase(sp(local,0.55,0.95)); c.save(); c.globalAlpha=q*fade; c.fillStyle='#ffd60a';
+  uRR(c,CW/2-Math.min(360,bw/2)/2,y+px*0.62,Math.min(360,bw/2),7,4); c.fill(); c.restore();
 }
 function drawCreatorCounter(c,t,b,u){
-  c.save(); c.fillStyle='#09090a'; c.fillRect(0,0,1280,720); c.restore();
-  var ns=uNums(b.anchor),target=(b.number!=null?Number(b.number):(ns.length?Math.max(ns[0],1):600)),p=uEase(sp(u,0.3,2.8)),val=Math.round(target*p);
-  uBigLabel(c,uWords(b.number_text||b.anchor||'THE NUMBER',4),640,150,54,'#8e8d94','center',700,'Inter');
-  c.save(); c.translate(640,400); c.shadowColor='rgba(61,255,143,0.55)'; c.shadowBlur=60;
-  uBigLabel(c,(target>=1000?val.toLocaleString():val)+(b.number_text&&/%/.test(b.number_text)?'%':''),0,0,220,'#3dff8f','center',800); c.restore();
-  var lock=uEase(sp(u,2.8,3.2)); c.save(); c.globalAlpha=lock*0.85; c.fillStyle='#fff'; c.fillRect(0,0,1280,720); c.restore();
-  var q=uEase(sp(u,3.1,3.7)); c.save(); c.globalAlpha=q; uBigLabel(c,b.quote||'CONVERSATIONS',640,610,88,'#f4f1ea','center',800); c.restore();
+  uShade(c,0.04,0.34);
+  var x=VERT?Math.round(CW*0.08):Math.round(CW*0.62), y=Math.round(CH*0.10);
+  var w=VERT?Math.round(CW*0.84):Math.round(CW*0.30), h=VERT?190:210;
+  uGlass(c,x,y,w,h,20);
+  var ns=uNums(b.anchor),target=(b.number!=null?Number(b.number):(ns.length?Math.max(ns[0],1):600));
+  var p=uEase(sp(u,0.25,1.5)),val=Math.round(target*p);
+  uLabel(c,uWords(b.number_text||b.anchor||'THE NUMBER',4),x+w/2,y+42,24,'#b9c2cf','center',700);
+  c.save(); c.translate(x+w/2,y+118); c.shadowColor='rgba(61,255,143,0.45)'; c.shadowBlur=34;
+  var txt=(target>=1000?val.toLocaleString():val)+(b.number_text&&/%/.test(b.number_text)?'%':'');
+  uBigLabel(c,txt,0,0,VERT?96:112,'#3dff8f','center',800); c.restore();
+  var q=uEase(sp(u,1.55,2.0)); c.save(); c.globalAlpha=q; uLabel(c,uWords(b.quote||'KEY RESULT',5),x+w/2,y+h-38,22,'#f4f1ea','center',700); c.restore();
 }
 function drawCreatorMockup(c,t,b,u){
-  c.save(); c.fillStyle='#09090a'; c.fillRect(0,0,1280,720); c.restore();
-  var p=uEase(sp(u,0.2,1.0)),tilt=lerp(-0.32,-0.08,p);
-  c.save(); c.translate(760,390); c.rotate(tilt); c.scale(0.9+0.1*p,0.9+0.1*p);
-  c.shadowColor='rgba(0,0,0,0.6)'; c.shadowBlur=50; c.fillStyle='#f4f2ee'; uRR(c,-390,-250,780,500,18); c.fill(); c.shadowBlur=0;
-  c.fillStyle='#e4e1db'; c.fillRect(-390,-250,780,52);
-  ['#ff5f57','#febc2e','#28c840'].forEach(function(col,i){ c.fillStyle=col; c.beginPath(); c.arc(-362+i*22,-224,7,0,6.29); c.fill(); });
-  c.fillStyle='#111'; uBigLabel(c,uWords(b.anchor||'MY WORK',4),-350,-150,72,'#111','left',800);
+  uShade(c,0.04,0.30);
+  var p=uEase(sp(u,0.2,1.0)),tilt=lerp(-0.18,-0.04,p);
+  var w=VERT?Math.round(CW*0.74):Math.round(CW*0.40),h=VERT?300:270;
+  var x=VERT?Math.round(CW*0.13):Math.round(CW*0.56),y=Math.round(CH*0.13);
+  c.save(); c.translate(x+w/2,y+h/2); c.rotate(tilt); c.scale(0.94+0.06*p,0.94+0.06*p);
+  c.shadowColor='rgba(0,0,0,0.55)'; c.shadowBlur=38; c.fillStyle='rgba(244,242,238,0.94)'; uRR(c,-w/2,-h/2,w,h,16); c.fill(); c.shadowBlur=0;
+  c.fillStyle='#dcd9d2'; c.fillRect(-w/2,-h/2,w,38);
+  ['#ff5f57','#febc2e','#28c840'].forEach(function(col,i){ c.fillStyle=col; c.beginPath(); c.arc(-w/2+22+i*18,-h/2+19,5,0,6.29); c.fill(); });
+  uBigLabel(c,uWords(b.anchor||'MY WORK',4),-w/2+24,-h/2+82,VERT?48:40,'#111','left',800);
   var names=uItems(b,3,['Sample one','Sample two','Sample three']);
-  names.forEach(function(n,i){ var x=-350+i*250,p2=uPop(u,0.6+i*0.25,0.4); c.save(); c.globalAlpha=p2; c.fillStyle=['#ff8a3d','#28c7ff','#ff4f9a'][i]; uRR(c,x,-90,220,260,14); c.fill(); c.fillStyle='#fff'; uBigLabel(c,n,x+14,130,22,'#fff','left',700,'Inter'); c.restore(); });
+  names.forEach(function(n,i){ var nx=-w/2+24+i*((w-48)/3),p2=uPop(u,0.6+i*0.25,0.4); c.save(); c.globalAlpha=p2; c.fillStyle=['#ff8a3d','#28c7ff','#ff4f9a'][i]; uRR(c,nx,-h/2+112,(w-60)/3,h/2-130,12); c.fill(); c.fillStyle='#fff'; uLabel(c,uWords(n,2),nx+10,h/2-28,18,'#fff','left',700); c.restore(); });
   c.restore();
 }
 function drawCreatorWrong(c,t,b,u){
-  c.save(); c.fillStyle='#140a0a'; c.fillRect(0,0,1280,720); c.restore();
-  var words=uWords(b.anchor||'WAITING UNTIL READY',6).split(' ');
-  uBigLabel(c,words.join(' '),640,320,112,'#9a9a9f','center',800);
-  var p=uEase(sp(u,0.8,1.4)); c.save(); c.strokeStyle='#ff3b30'; c.lineWidth=14; c.beginPath(); c.moveTo(250,330); c.lineTo(250+780*p,330); c.stroke(); c.restore();
-  var s=uPop(u,1.6,0.3); c.save(); c.translate(930,560); c.rotate(-0.16); c.scale(s,s); c.strokeStyle='#ff3b30'; c.lineWidth=10; uRR(c,-150,-70,300,140,14); c.stroke(); uBigLabel(c,'NO.',0,4,110,'#ff3b30','center',800); c.restore();
+  uShade(c,0.06,0.48);
+  var line=uWords(b.anchor||'WAITING UNTIL READY',6);
+  var y=Math.round(CH*0.27);
+  c.save(); c.globalAlpha=0.92; uStatement(c,line,CW/2,y,VERT?70:92,'#ff6b5f','center'); c.restore();
+  var cycle=3.4, local=u%cycle;
+  var p=uEase(sp(local,0.55,1.25)); c.save(); c.strokeStyle='#ff3b30'; c.lineWidth=VERT?8:10; c.lineCap='round';
+  c.beginPath(); c.moveTo(CW/2-260,y); c.lineTo(CW/2-260+520*p,y); c.stroke(); c.restore();
+  var s=uPop(local,1.35,0.3),rx=VERT?CW/2:Math.round(CW*0.76),ry=Math.round(CH*0.44);
+  c.save(); c.translate(rx,ry); c.rotate(-0.12); c.scale(s,s); c.strokeStyle='#ff3b30'; c.lineWidth=7;
+  uRR(c,-92,-40,184,80,12); c.stroke(); uBigLabel(c,'WRONG',0,4,46,'#ff3b30','center',800); c.restore();
+  var q=uPop(local,1.8,0.35); c.save(); c.globalAlpha=q; uLabel(c,uWords(b.quote||b.right||'LOOK AGAIN',5),CW/2,Math.round(CH*0.43),VERT?34:38,'#ffd60a','center',700); c.restore();
 }
 function drawCreatorTakeaway(c,t,b,u){
-  c.save(); c.fillStyle='#09090a'; c.fillRect(0,0,1280,720); c.restore();
+  uShade(c,0.12,0.56);
   var text=uWords(b.anchor||b.quote||'VOLUME BEATS TALENT',5);
-  uBigLabel(c,text,640,300,150,'#f4f1ea','center',800);
-  var p=uEase(sp(u,0.6,1.1)); c.save(); c.fillStyle='#ffd60a'; c.fillRect(640-390*p,390,780*p,12); c.restore();
-  var q=uEase(sp(u,1.3,2)); c.save(); c.globalAlpha=q; uBigLabel(c,b.quote||'Start today.',640,560,76,'#ffd60a','center',500,'"Instrument Serif", Georgia, serif'); c.restore();
+  var y=Math.round(CH*0.30);
+  var cycle=3.2, local=u%cycle;
+  var p=uEase(sp(local,0.15,0.45)),fade=1-uEase(sp(local,2.4,3.1));
+  var bw=Math.min(VERT?620:900,Math.max(VERT?360:480,text.length*(VERT?20:16)));
+  c.save(); c.globalAlpha=fade*0.82; uGlass(c,CW/2-bw/2,y-58,bw,116,18); c.restore();
+  c.save(); c.globalAlpha=fade;
+  var sc=1.08-0.08*p; c.translate(CW/2,y); c.scale(sc,sc); c.translate(-CW/2,-y);
+  uStatement(c,text,CW/2,y,VERT?82:108,'#ffd60a','center'); c.restore();
+  var q=uEase(sp(local,0.55,0.95)); c.save(); c.globalAlpha=q*fade; c.fillStyle='#ffd60a';
+  uRR(c,CW/2-Math.min(360,bw/2)/2,y+58,Math.min(360,bw/2),7,4); c.fill(); c.restore();
+}
+// Voice-aligned creator overlay. BURSTS are built from the word-timed captions,
+// so a statement appears when those exact words are spoken instead of on an
+// arbitrary metronome. This is the default renderer for every creator beat.
+function uBurst(t){
+  for(var i=0;i<BURSTS.length;i++){ var q=BURSTS[i]; if(t>=q.t0&&t<q.t1)return q; }
+  return null;
+}
+function drawCreatorVoice(c,t,b,u){
+  var q=uBurst(t);
+  if(!q)return;
+  var accent=b.type==='creator_wrong'?'#ff6b5f':(b.type==='creator_counter'?'#3dff8f':'#ffd60a');
+  var span=Math.max(0.6,q.t1-q.t0), local=t-q.t0;
+  var p=uEase(sp(local,0,0.14)), fade=1-uEase(sp(local,Math.max(0.6,span-0.28),span));
+  if(p<=0||fade<=0)return;
+  var rows=uKeyWords(q.text,6,14);
+  if(!rows.length)return;
+  var maxChars=Math.max.apply(null,rows.map(function(r){return r.length;}).concat([1]));
+  var px=VERT?(maxChars>12?66:84):(maxChars>12?76:100);
+  var y0=rows.length>1?Math.round(CH*0.24):Math.round(CH*0.29);
+  var bw=Math.min(VERT?620:900,Math.max(VERT?360:480,maxChars*(VERT?20:16)));
+  uShade(c,0.04,0.5);
+  c.save(); c.globalAlpha=fade*0.85; uGlass(c,CW/2-bw/2,y0-46,bw,rows.length>1?152:100,18); c.restore();
+  c.save(); c.globalAlpha=fade;
+  var sc=1.08-0.08*p; c.translate(CW/2,y0); c.scale(sc,sc); c.translate(-CW/2,-y0);
+  if(p<1)c.filter='blur('+((1-p)*6).toFixed(1)+'px)';
+  rows.forEach(function(line,i){ uStatement(c,line,CW/2,y0+i*(px*1.12),px,accent,'center'); });
+  c.restore();
+  if(b.type==='creator_wrong'){
+    var st=uEase(sp(local,0.3,0.75)); c.save(); c.globalAlpha=st*fade;
+    c.strokeStyle='#ff3b30'; c.lineWidth=VERT?7:9; c.lineCap='round';
+    c.beginPath(); c.moveTo(CW/2-bw/2+18,y0); c.lineTo(CW/2-bw/2+18+(bw-36)*st,y0); c.stroke(); c.restore();
+  }
+  var ul=uEase(sp(local,0.25,0.6)); c.save(); c.globalAlpha=ul*fade; c.fillStyle=accent;
+  uRR(c,CW/2-Math.min(360,bw/2)/2,y0+(rows.length>1?px*1.12+px*0.55:px*0.62),Math.min(360,bw/2),7,4); c.fill(); c.restore();
 }
 function drawChannelIntro(c,t,b,u){
   c.save(); c.fillStyle=LIGHT?'#f7f5f4':'#09090a'; c.fillRect(0,0,1280,720); c.restore();
@@ -495,8 +580,8 @@ var RENDER={ladder:drawLadder,split:drawSplit,donut:drawDonut,graph:drawGraph,cu
   timeline:drawTimeline,pyramid:drawPyramid,funnel:drawFunnel,cycle:drawCycle,matrix:drawMatrix,
   compare:drawCompare,map_path:drawMapPath,podcast_split:drawPodcastSplit,logo_bug:drawLogoBug,
   crawler:drawCrawler,bubble_idea:drawBubbleIdea,pop_info:drawPopInfo,wave:drawWave,number_card:drawNumberCard,
-  creator_kinetic:drawCreatorKinetic,creator_counter:drawCreatorCounter,creator_mockup:drawCreatorMockup,
-  creator_wrong:drawCreatorWrong,creator_takeaway:drawCreatorTakeaway,
+  creator_kinetic:drawCreatorVoice,creator_counter:drawCreatorVoice,creator_mockup:drawCreatorVoice,
+  creator_wrong:drawCreatorVoice,creator_takeaway:drawCreatorVoice,
   channel_intro:drawChannelIntro,channel_outro:drawChannelOutro,pop_speech:drawPopSpeech};
 
 function uDrawBase(c,t){
@@ -701,12 +786,14 @@ var EDIT={
         if(!transparent&&bb.bg!==false){ g.fillStyle=LIGHT?'#f7f5f4':'#0f141c'; g.fillRect(0,0,CW,CH); }
         uZone(g,function(z){
           var fn=RENDER[bb.type]||drawSplit; fn(z,tt,bb,u);
-          if(bb.quote){ var q=uEase(sp(u,1.0,1.6)); z.save(); z.globalAlpha=q; uPanel(z,150,610,760,82,16);
+          // Creator beats use their own short statements. A second quote card
+          // at the bottom would compete with the burned-in captions.
+          if(bb.quote && !/^creator_/.test(bb.type)){ var q=uEase(sp(u,1.0,1.6)); z.save(); z.globalAlpha=q; uPanel(z,150,610,760,82,16);
             uWrap(z,bb.quote,190,660,690,30,24,PAL.gold,700); z.restore(); }
         });
         uIris(g,tt,bb,u);
         if(PIP_ENABLED && LAYOUT!=='full')uPip(g,tt,bb,!!bb.big);
-      },{type:b.transition||'push',d:0.32});
+      },{type:b.transition||'push',d:/^creator_/.test(b.type||'')?0.12:0.32});
       break;
     }
     drawBrand(c); drawTicker(c,t); drawCaptions(c,t);
@@ -763,6 +850,29 @@ def caption_groups(words, enabled=True):
     return [{"s": g[0]["s"], "e": g[-1]["e"], "words": g} for g in out]
 
 
+def make_bursts(caps, beats):
+    """Create overlays only from deliberately approved, meaningful statements.
+
+    Arbitrary word chunks are never turned into graphics. If the approved plan
+    does not provide a complete `statement`, no overlay is drawn and the footage
+    plus subtitles carry the video.
+    """
+    out = []
+    for b in beats:
+        raw = str(b.get("statement") or "").strip()
+        if len(raw.split()) < 4:
+            continue
+        text = re.sub(r"[^A-Za-z0-9'\s-]", " ", raw)
+        text = re.sub(r"\s+", " ", text).strip().upper()
+        if len(text) < 8:
+            continue
+        t0, t1 = float(b["t0"]), float(b["t1"])
+        out.append({"t0": round(t0, 2), "t1": round(t1, 2),
+                    "text": text[:80], "type": b.get("type", "")})
+    out.sort(key=lambda x: x["t0"])
+    return out
+
+
 def default_palette(style):
     light = style in ("warm-canvas", "clean-tech", "chalk-talk")
     if light:
@@ -794,8 +904,8 @@ def load_palette(project, style):
 
 
 def merge_subtitle(clip, state):
-    base = {"position": "bottom", "size": 68, "color": "#ffffff", "highlight": "#f2c14e",
-            "bg": True, "bg_color": "rgba(0,0,0,0.42)", "weight": 800, "align": "center",
+    base = {"position": "bottom", "size": 56, "color": "#ffffff", "highlight": "#f2c14e",
+            "bg": True, "bg_color": "rgba(0,0,0,0.55)", "weight": 800, "align": "center",
             "shadow": True, "animation": "pop", "font": "Inter, system-ui, sans-serif"}
     for src in (clip.get("subtitle") or {}, state.get("subtitle") or {}):
         for k, v in src.items():
@@ -820,23 +930,32 @@ def main():
         raise SystemExit("duration is missing from edit.json")
     beats_path = os.path.join(project, "beats.json")
     beats = json.load(open(beats_path, encoding="utf-8"))["beats"] if os.path.exists(beats_path) else []
+    style = str(state.get("style") or "warm-canvas")
     clean = []
+    loud_transitions = {"whip", "whipV", "glitch", "flash", "zoom"}
     for b in beats:
         t0 = max(0.0, float(b.get("t0", 0)))
         t1 = min(dur, float(b.get("t1", t0 + 13)))
         if t1 <= t0:
             continue
-        item = {"t0": round(t0, 2), "t1": round(t1, 2), "type": norm_type(b.get("type", "split")),
+        btype = norm_type(b.get("type", "split"))
+        transition = b.get("transition", "push")
+        # Footage-first rule: creator overlays cut lightly so the frame never
+        # becomes a strobe of black/glitch scenes between short text beats.
+        if btype.startswith("creator_") and transition in loud_transitions:
+            transition = "fade" if len(clean) % 2 == 0 else "cut"
+        item = {"t0": round(t0, 2), "t1": round(t1, 2), "type": btype,
                 "anchor": b.get("anchor", ""), "quote": b.get("quote", ""),
-                "transition": b.get("transition", "push"), "big": bool(b.get("big", False)),
+                "transition": transition, "big": bool(b.get("big", False)),
                 "bg": b.get("bg", True), "iris": bool(b.get("iris", False)),
                 "items": b.get("items", []), "left": b.get("left", ""), "right": b.get("right", ""),
                 "text": b.get("text", ""), "x": b.get("x", 640), "y": b.get("y", 360),
                 "number": b.get("number"), "number_text": b.get("number_text", ""),
                 "data": b.get("data", [])}
         clean.append(item)
-    light, pal = load_palette(project, state.get("style", "warm-canvas"))
+    light, pal = load_palette(project, style)
     caps = caption_groups(tr.get("words", []), bool(state.get("captions", True)))
+    bursts = make_bursts(caps, clean)
     layout = str(state.get("layout") or clip.get("layout") or "auto").lower()
     aspect = str(state.get("aspect") or clip.get("aspect") or "16:9")
     vertical = aspect == "9:16"
@@ -860,13 +979,15 @@ def main():
               .replace("__PAL__", json.dumps(pal, ensure_ascii=False))
               .replace("__BEATS__", json.dumps(clean, ensure_ascii=False))
               .replace("__CAPS__", json.dumps(caps, ensure_ascii=False))
+              .replace("__BURSTS__", json.dumps(bursts, ensure_ascii=False))
               .replace("__SUB__", json.dumps(subtitle, ensure_ascii=False))
               .replace("__TICKER__", json.dumps(ticker, ensure_ascii=False))
               .replace("__LOGO_SRC__", json.dumps(logo_src)))
     out = os.path.join(project, "story.js")
     open(out, "w", encoding="utf-8").write(html)
     print(json.dumps({"story": out, "duration": round(dur, 2), "beats": len(clean),
-                      "caption_groups": len(caps), "style": state.get("style"), "layout": layout,
+                      "caption_groups": len(caps), "voice_bursts": len(bursts),
+                      "style": state.get("style"), "layout": layout,
                       "aspect": aspect, "design_space": "720x1280" if vertical else "1280x720",
                       "pip_enabled": bool(state.get("pip_enabled", True)),
                       "subject_focus": state.get("subject_focus"),

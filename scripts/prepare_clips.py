@@ -97,6 +97,229 @@ def clip_subject(work, src_in, src_out):
             "method": points[0].get("method", "center")}
 
 
+def read_sources(work, plan):
+    """Return {source_id: source info} from a library plan or project registry."""
+    data = plan.get("sources")
+    if isinstance(data, dict):
+        return data
+    if isinstance(data, list):
+        return {str(s.get("id")): s for s in data if s.get("id")}
+    path = os.path.join(work, "sources.json")
+    if os.path.exists(path):
+        try:
+            rows = json.load(open(path, encoding="utf-8")).get("sources", [])
+            return {str(s.get("id")): s for s in rows if s.get("id")}
+        except Exception:
+            return {}
+    return {}
+
+
+def source_master(info):
+    work = info.get("work") or ""
+    master = os.path.join(work, "cut.mp4") if work else ""
+    if master and os.path.exists(master):
+        return master
+    return info.get("file") or ""
+
+
+def remap_source_time(work, t, fps):
+    if not work:
+        return float(t)
+    remap, used = make_remap(work, int(fps or 30))
+    return remap(t) if used else float(t)
+
+
+def source_words(work, start, end):
+    path = os.path.join(work, "transcript_edited.json") if work else ""
+    if not path or not os.path.exists(path):
+        path = os.path.join(work, "transcript.json") if work else ""
+    if not path or not os.path.exists(path):
+        return []
+    words = json.load(open(path, encoding="utf-8")).get("words", [])
+    return [w for w in words if start <= (float(w["s"]) + float(w["e"])) / 2 < end]
+
+
+def shifted_words(words, start, offset, source_id):
+    out = []
+    for w in words:
+        s = round(float(w["s"]) - start + offset, 3)
+        e = round(max(float(w["e"]) - start + offset, s + 0.03), 3)
+        out.append({"i": len(out), "w": w.get("w", ""), "s": s, "e": e,
+                    "p": w.get("p", 1), "src": w.get("i"), "source_id": source_id})
+    return out
+
+
+def extract_library_segment(master, dest, start, end, width, height, fps, focus, info):
+    vf = (f"fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase,"
+          f"crop={width}:{height}:x=(iw-ow)*{focus:.4f}:y=0,setsar=1")
+    cmd = ["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.6f}", "-i", master]
+    if not info.get("has_audio"):
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+    cmd += ["-t", f"{max(0.2, end - start):.6f}", "-vf", vf, "-map", "0:v:0"]
+    cmd += ["-map", "0:a:0" if info.get("has_audio") else "1:a"]
+    cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-r", str(fps), "-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2",
+            "-movflags", "+faststart", dest]
+    run(cmd)
+
+
+def concat_library_segments(paths, out):
+    if not paths:
+        die("no source segments were extracted")
+    if len(paths) == 1:
+        shutil.copy2(paths[0], out)
+        return
+    list_path = out + ".segments.txt"
+    with open(list_path, "w", encoding="utf-8") as fh:
+        for p in paths:
+            fh.write("file '" + os.path.abspath(p).replace("'", "'\\''") + "'\n")
+    run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", list_path,
+         "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", out])
+
+
+def library_beats(clip, duration):
+    out = []
+    for i, b in enumerate(clip.get("beats", []) or []):
+        try:
+            t0 = max(0.0, float(b.get("t0", 0)))
+            t1 = min(float(duration), float(b.get("t1", t0 + 13)))
+        except Exception:
+            continue
+        if t1 <= t0 + 1:
+            continue
+        out.append({"t0": round(t0, 2), "t1": round(t1, 2),
+                    "type": b.get("type") or b.get("graphic") or "split",
+                    "anchor": b.get("anchor") or b.get("words") or "",
+                    "quote": b.get("quote", ""), "transition": b.get("transition") or "push",
+                    "big": bool(b.get("big", False)), "pip": b.get("pip") or "PiP shrink then expand",
+                    "bg": b.get("bg", True), "iris": bool(b.get("iris", False)),
+                    "items": b.get("items", []), "left": b.get("left", ""), "right": b.get("right", ""),
+                    "text": b.get("text", ""), "number": b.get("number"),
+                    "number_text": b.get("number_text", ""), "data": b.get("data", []),
+                    "brand": b.get("brand", clip.get("brand", "")),
+                    "source_id": b.get("source_id", "")})
+    return out
+
+
+def prepare_library_clips(work, plan, series, fps):
+    """Build one assembled project per enabled multi-source clip."""
+    sources = read_sources(work, plan)
+    os.makedirs(series, exist_ok=True)
+    built = []
+    state = load_state(work)
+    for clip in plan.get("clips", []):
+        if clip.get("enabled", True) is False:
+            continue
+        segs = sorted(clip.get("segments", []) or [], key=lambda s: int(s.get("order", 0)))
+        if not segs:
+            continue
+        slug = clip.get("slug") or re.sub(r"[^a-z0-9]+", "_", clip.get("title", "clip").lower()).strip("_")[:48]
+        project = os.path.join(series, slug)
+        os.makedirs(project, exist_ok=True)
+        seg_dir = os.path.join(project, "segments")
+        os.makedirs(seg_dir, exist_ok=True)
+        settings = propagate_settings(work, project)
+        aspect = str(clip.get("aspect") or state.get("aspect") or "16:9")
+        vertical = aspect == "9:16"
+        width, height = (1080, 1920) if vertical else (1920, 1080)
+        segment_files, transcript, sources_used, first_subject = [], [], [], None
+        cursor = 0.0
+        for i, seg in enumerate(segs):
+            sid = str(seg.get("source_id") or "")
+            info = dict(sources.get(sid, {}))
+            if not info:
+                info = {"id": sid, "file": seg.get("source_file", ""),
+                        "work": seg.get("source_work", ""), "label": seg.get("source_label", sid)}
+            src_work = info.get("work") or ""
+            master = source_master(info)
+            if not master or not os.path.exists(master):
+                print(f"skipping segment {i + 1}: source master not found for {sid}")
+                continue
+            st = load_state(src_work)
+            sfps = int(st.get("fps") or fps or 30)
+            s = float(seg.get("source_in", 0))
+            e = float(seg.get("source_out", 0))
+            if str(seg.get("time_base") or plan.get("time_base") or "cleaned") == "original":
+                s, e = remap_source_time(src_work, s, sfps), remap_source_time(src_work, e, sfps)
+            dur = e - s
+            if dur < 1:
+                continue
+            subject = clip_subject(src_work, s, e)
+            if first_subject is None:
+                first_subject = subject
+            focus = float(subject.get("x", 0.5)) if float(subject.get("confidence", 0)) >= 0.25 else 0.5
+            focus = max(0.15, min(0.85, focus))
+            media = probe(master)
+            dest = os.path.join(seg_dir, f"seg_{i:02d}.mp4")
+            print(f"extracting {sid} {s:.1f}-{e:.1f}s -> {slug}", flush=True)
+            extract_library_segment(master, dest, s, e, width, height, sfps, focus, media)
+            segment_files.append(dest)
+            words = source_words(src_work, s, e)
+            transcript.extend(shifted_words(words, s, cursor, sid))
+            sources_used.append({"source_id": sid, "source_label": info.get("label", sid),
+                                 "source_file": info.get("file", ""), "master": master,
+                                 "source_in": round(s, 3), "source_out": round(e, 3),
+                                 "duration": round(dur, 3), "why_matched": seg.get("why_matched", "")})
+            cursor += dur
+        if not segment_files:
+            continue
+        concat_library_segments(segment_files, os.path.join(project, "cut.mp4"))
+        run(["ffmpeg", "-v", "error", "-y", "-i", os.path.join(project, "cut.mp4"), "-vn",
+             "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", os.path.join(project, "cut.wav")])
+        json.dump({"language": state.get("language", "en"), "duration": round(cursor, 3),
+                   "words": transcript}, open(os.path.join(project, "transcript_edited.json"), "w", encoding="utf-8"),
+                  indent=0, ensure_ascii=False)
+        write_txt(os.path.join(project, "transcript_edited.txt"), transcript, cursor,
+                  "Transcript of this assembled clip", note="Times are relative to the final clip.")
+        beats = library_beats(clip, cursor)
+        json.dump({"beats": beats}, open(os.path.join(project, "beats.json"), "w", encoding="utf-8"),
+                  indent=2, ensure_ascii=False)
+        subject = first_subject or {"x": 0.5, "y": 0.38, "confidence": 0.0, "method": "center"}
+        layout, pip_enabled, pip_corner = decide_layout(clip, beats, subject, aspect)
+        sid = clip.get("style") if clip.get("style") not in (None, "", "auto") else None
+        copy_style(work, project, sid)
+        for row in sources_used:
+            mats = os.path.join(row.get("source_file") and os.path.dirname(row["source_file"]) or "", "materials")
+            sw = sources.get(row["source_id"], {}).get("work", "")
+            mats = os.path.join(sw, "materials") if sw else mats
+            if os.path.isdir(mats):
+                shutil.copytree(mats, os.path.join(project, "materials_" + row["source_id"]), dirs_exist_ok=True)
+        meta = {"slug": slug, "title": clip.get("title", slug), "hook": clip.get("hook", ""),
+                "description": clip.get("description", ""), "tags": clip.get("tags", []),
+                "visibility": clip.get("visibility", "Unlisted"), "source": sources_used[0]["master"],
+                "source_in": sources_used[0]["source_in"], "source_out": sources_used[-1]["source_out"],
+                "duration": round(cursor, 3), "style": sid or "warm-canvas", "aspect": aspect,
+                "pip_corner": pip_corner, "pip": clip.get("pip", "auto"), "pip_enabled": pip_enabled,
+                "layout": layout, "subject_focus": subject, "subtitle": clip.get("subtitle", {}),
+                "ticker": clip.get("ticker", {}), "brand": clip.get("brand", ""),
+                "logo": os.path.exists(os.path.join(project, "assets", "logo.png")),
+                "background_music": (settings or {}).get("background_music"),
+                "music_volume": (settings or {}).get("music_volume", 0.15),
+                "mode": "library", "sources_used": sources_used, "beats": beats}
+        json.dump(meta, open(os.path.join(project, "clip.json"), "w", encoding="utf-8"),
+                  indent=2, ensure_ascii=False)
+        open(os.path.join(project, "metadata.txt"), "w", encoding="utf-8").write(
+            f"Title: {meta['title']}\nHook: {meta['hook']}\n\n{meta['description']}\n\nTags: {', '.join(meta['tags'])}\n"
+            f"Sources: {', '.join(s['source_label'] for s in sources_used)}\n")
+        save_state(project, source=os.path.join(project, "cut.mp4"), style=meta["style"],
+                   captions=True, fps=fps, width=width, height=height, aspect=aspect,
+                   duration=round(cursor, 3), slug=slug, visibility=meta["visibility"],
+                   pip_corner=pip_corner, pip_enabled=pip_enabled, layout=layout,
+                   subject_focus=subject, subtitle=meta["subtitle"], ticker=meta["ticker"],
+                   brand=meta["brand"], logo=meta["logo"], clip=meta,
+                   background_music=meta["background_music"], music_volume=meta["music_volume"])
+        built.append({"slug": slug, "project": project, "duration": round(cursor, 2),
+                      "style": meta["style"], "visibility": meta["visibility"], "aspect": aspect,
+                      "layout": layout, "pip": pip_enabled, "beats": len(beats),
+                      "sources": [s["source_id"] for s in sources_used]})
+    manifest = {"work": work, "plan": plan.get("plan_path", ""), "mode": "library",
+                "sources": sources, "series_dir": series, "clip_count": len(built), "clips": built}
+    json.dump(manifest, open(os.path.join(series, "series_manifest.json"), "w", encoding="utf-8"),
+              indent=2, ensure_ascii=False)
+    print(json.dumps({"series_dir": series, "manifest": os.path.join(series, "series_manifest.json"),
+                      "clips": built}, indent=2, ensure_ascii=False))
+
+
 def decide_layout(clip, beats, subject, aspect):
     """Let the story/topic decide layout and PiP unless the user overrode them."""
     text = " ".join([clip.get("title", ""), clip.get("hook", ""),
@@ -115,13 +338,17 @@ def decide_layout(clip, beats, subject, aspect):
             # overlay puts graphics on the footage, graphic-right reserves a
             # top video band and a lower graphics panel.
             layout = "overlay" if float(subject.get("confidence", 0)) >= 0.25 else "graphic-right"
-        elif coverage > 0.45 or any(k in graphic_types for k in ("donut", "graph", "bars", "curve", "stat")):
+        elif any(k in graphic_types for k in ("donut", "graph", "bars", "curve", "stat")) and float(subject.get("confidence", 0)) < 0.25:
+            # Only use a side panel when no usable subject was detected.
+            # With a subject, full-frame footage beats a half-frame graphic.
             layout = "graphic-right"
         else:
             layout = "overlay"
 
     if pip == "auto":
-        pip_enabled = layout == "pip" or (layout == "overlay" and "creator_" not in graphic_types)
+        # Overlay already keeps the full frame visible. PiP is only enabled when
+        # the layout itself asks for it, or when the user explicitly chooses on.
+        pip_enabled = layout == "pip"
         if aspect == "9:16" and float(subject.get("confidence", 0)) < 0.25:
             pip_enabled = False
     else:
@@ -133,19 +360,34 @@ def decide_layout(clip, beats, subject, aspect):
     return layout, pip_enabled, corner
 
 
-def find_words(words, anchor):
+def find_words(words, anchor, after=0.0):
+    """Find an anchor at or after `after` seconds so beats stay in spoken order."""
     hay = [norm(w.get("w")) for w in words]
     needle = norm(anchor).split()
     if not needle:
         return None
     for i in range(len(hay) - len(needle) + 1):
+        if float(words[i].get("s", 0)) < after - 0.05:
+            continue
         if hay[i:i + len(needle)] == needle:
             return i, i + len(needle) - 1
     # fall back to the first 8 words: long anchors often include punctuation changes
     short = needle[:8]
     for i in range(len(hay) - len(short) + 1):
+        if float(words[i].get("s", 0)) < after - 0.05:
+            continue
         if hay[i:i + len(short)] == short:
             return i, i + len(short) - 1
+    # Fuzzy fallback: anchors are editorial labels, not exact transcript quotes.
+    # Match the first window after the cursor that shares half the keywords.
+    keys = set(w for w in needle if len(w) > 2)
+    if keys:
+        for i in range(len(hay) - len(needle) + 1):
+            if float(words[i].get("s", 0)) < after - 0.05:
+                continue
+            window = hay[i:i + len(needle)]
+            if sum(1 for w in window if w in keys) / len(keys) >= 0.5:
+                return i, i + len(needle) - 1
     return None
 
 
@@ -160,42 +402,104 @@ def slice_words(words, start, end):
     return out
 
 
+MAX_BEAT = 6.5
+MIN_BEAT_GAP = 8.0
+CREATOR_TYPES = ("creator_kinetic", "creator_counter", "creator_wrong", "creator_takeaway")
+
+
+def beat_overlaps(a0, a1, b0, b1, pad=0.0):
+    """True when two beat windows touch or overlap, with optional breathing room."""
+    return not (a1 + pad <= b0 or a0 >= b1 + pad)
+
+
 def build_beats(clip, words, duration):
+    """Build short, non-overlapping graphic beats from exact spoken words.
+
+    Editorial anchors are used only when they can be found in the transcript at
+    or after the previous beat. Every remaining gap is filled from transcript
+    word groups. This prevents long static cards and stops repeated anchors from
+    being placed at the wrong moment in the voice.
+    """
     raw = clip.get("beats") or []
-    if not raw:
-        return []
-    step = duration / max(1, len(raw))
     beats = []
+
+    def add_beat(source, t0, t1, anchor, index):
+        kind = source.get("type") or source.get("graphic") or "creator_kinetic"
+        if kind not in CREATOR_TYPES:
+            kind = CREATOR_TYPES[index % len(CREATOR_TYPES)]
+        return {
+            "t0": round(t0, 2), "t1": round(t1, 2),
+            "type": kind,
+            "anchor": anchor,
+            "statement": source.get("statement", ""),
+            "quote": "",
+            "transition": "fade" if index % 2 == 0 else "cut",
+            "big": False,
+            "pip": "",
+            "bg": True,
+            "iris": False,
+            "items": [],
+            "left": source.get("left", ""),
+            "right": source.get("right", ""),
+            "text": source.get("text", ""),
+            "number": source.get("number"),
+            "number_text": source.get("number_text", ""),
+            "data": source.get("data", []),
+            "brand": source.get("brand", clip.get("brand", "")),
+        }
+
+    cursor = 0.0
     for i, b in enumerate(raw):
         anchor = b.get("anchor") or b.get("words") or ""
-        found = find_words(words, anchor)
-        if found:
-            a, z = found
-            t0 = max(0.0, words[a]["s"] - 0.25)
-            t1 = min(duration, words[z]["e"] + 0.9)
-            target = float(b.get("duration", 13) or 13)
-            if t1 - t0 < target * 0.65:
-                mid = (t0 + t1) / 2
-                t0 = max(0.0, mid - target / 2)
-                t1 = min(duration, t0 + target)
-        else:
-            t0 = max(0.0, float(b.get("t0") or (i * step + 1.0)))
-            t1 = min(duration, float(b.get("t1") or (t0 + float(b.get("duration", 13) or 13))))
-        if t1 <= t0 + 1:
-            t0 = max(0.0, i * step + 1.0)
-            t1 = min(duration, t0 + min(13.0, step * 0.7))
-        beats.append({"t0": round(t0, 2), "t1": round(t1, 2),
-                      "type": b.get("type") or b.get("graphic") or "split",
-                      "anchor": anchor, "quote": b.get("quote") or "",
-                      "transition": b.get("transition") or "push",
-                      "big": bool(b.get("big", False)),
-                      "pip": b.get("pip") or "PiP shrink then expand",
-                      "bg": b.get("bg", True), "iris": bool(b.get("iris", False)),
-                      "items": b.get("items", []), "left": b.get("left", ""),
-                      "right": b.get("right", ""), "text": b.get("text", ""),
-                      "number": b.get("number"), "number_text": b.get("number_text", ""),
-                      "data": b.get("data", []),
-                      "brand": b.get("brand", clip.get("brand", ""))})
+        found = find_words(words, anchor, cursor)
+        if not found:
+            continue
+        a, z = found
+        t0 = max(cursor, float(words[a]["s"]) - 0.15)
+        span = min(MAX_BEAT, max(2.2, float(words[z]["e"]) + 0.35 - t0))
+        t1 = min(duration, t0 + span)
+        if t1 - t0 < 1.8:
+            continue
+        beats.append(add_beat(b, t0, t1, anchor, len(beats)))
+        cursor = t1 + 0.6
+        if cursor >= duration:
+            break
+
+    # Fill every remaining gap with a short statement taken from the exact words
+    # being spoken at that moment. This is the voice-alignment guarantee.
+    chunk, chunks = [], []
+    for w in words:
+        chunk.append(w)
+        if len(chunk) >= 8 or re.search(r"[.!?][\"')\]]*$", str(w.get("w", ""))):
+            chunks.append(chunk)
+            chunk = []
+    if chunk:
+        chunks.append(chunk)
+
+    occupied = [(float(b["t0"]), float(b["t1"])) for b in beats]
+    last_added = -1.0e9
+    for group in chunks:
+        if len(group) < 3:
+            continue
+        s, e = float(group[0]["s"]), float(group[-1]["e"])
+        if s < 1.0 or s > duration - 3.0:
+            continue
+        t0 = max(0.0, s - 0.1)
+        t1 = min(duration, t0 + min(MAX_BEAT, max(2.2, e - t0 + 0.4)))
+        if t1 - t0 < 1.8:
+            continue
+        if t0 < last_added + MIN_BEAT_GAP:
+            continue
+        if any(beat_overlaps(t0, t1, a, z, pad=0.5) for a, z in occupied):
+            continue
+        anchor = " ".join(str(w.get("w", "")) for w in group[:8])
+        kind = CREATOR_TYPES[len(beats) % len(CREATOR_TYPES)]
+        beats.append(add_beat({"type": kind}, t0, t1, anchor, len(beats)))
+        occupied.append((t0, t1))
+        last_added = t1
+
+    beats = [b for b in beats if 1.8 <= float(b["t1"]) - float(b["t0"]) <= MAX_BEAT + 0.01]
+    beats.sort(key=lambda b: float(b["t0"]))
     return beats
 
 
@@ -238,6 +542,11 @@ def main():
     if not os.path.exists(plan_path):
         die("no clip plan found. Run plan_topics.py then make_plan_html.py.")
     plan = json.load(open(plan_path, encoding="utf-8"))
+    plan["plan_path"] = plan_path
+    if plan.get("mode") == "library" or any(c.get("segments") for c in plan.get("clips", [])):
+        series = os.path.abspath(a.out_dir or os.path.join(work, "output", os.path.basename(work) + "_clips"))
+        prepare_library_clips(work, plan, series, int(state.get("fps") or 30))
+        return
     master = os.path.join(work, "cut.mp4")
     cleaned = os.path.exists(master)
     if not cleaned:

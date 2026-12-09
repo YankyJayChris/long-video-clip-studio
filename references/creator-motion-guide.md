@@ -5,6 +5,16 @@ complete Creator Motion Graphics reference file. Treat that file as ground truth
 The built-in engine is `styles/creator-motion-graphics/base.js`; this note is the compact contract for
 adapting it.
 
+**Clip-series override (footage first).** The full reference is a pure full-graphic short-form style. The
+clip-studio render path is different: it must keep the original footage dominant. In any layout other than
+`full`, never paint an opaque near-black frame. Keep at least 60% of the frame showing cover-fitted source
+video; use a translucent top/bottom shade or small glass card for contrast. Max 6.5 seconds per graphic
+beat. Each beat must be anchored to the exact spoken words; if a planned anchor cannot be found in the
+transcript, drop it instead of assigning an arbitrary time range. Never slice caption words into random
+overlay statements like “FACT YOU MIGHT”. An overlay statement must be a complete, deliberate sentence
+supplied in the approved plan; otherwise draw no overlay and let the footage plus subtitles carry the clip.
+A static full-frame statement is a failure, not a style choice.
+
 ## Before building anything
 
 Ask for:
@@ -31,8 +41,8 @@ drawing code.
 - Keep the page, player, `CM` and `SFX` blocks unchanged.
 - Keep `window.seek(t)`, `window.DURATION`, `window.scoreSound` and `window.SFX` exposed.
 - Load Anton, Instrument Serif italic and Inter before the first draw.
-- Near-black editing-room surface, slow warm/cool glows, drifting grid, vignette, film grain stepped at 24 fps.
-- Run `background()` and `finishing()` on every frame at reference strength.
+- Footage-first: source video fills the frame via cover-fit; a translucent shade/panel provides contrast. The near-black editing-room surface is reserved for explicit `full` graphic scenes.
+- Run `background()` and `finishing()` only when the layout is `full`; otherwise they must not cover the A-roll.
 - Every frame is a pure function of `t`; use `CM.rng(seed)` and `CM.noise1(seed)`, never `Math.random`.
 - At 1280×720: statement text 80 px+, labels the story depends on 28 px+, key numbers 120 px+.
 - Keep frames well under 50 ms. Fill the frame; phone readable.
@@ -54,9 +64,9 @@ drawing code.
 - Numbers: rolling green counter with glow. On lock: boom, white flash, light leak, spark streaks.
 - Proof shots: code-drawn generic browser pages, phone chats, dashboards and cards with invented names.
   Label illustrative figures as examples. No real logos, brands, people, receipts or messages.
-- Scene changes rotate between whip pans with motion blur, RGB glitches and flash cuts.
+- Scene changes are hard cuts or short fades for clip-series overlays. Whip/glitch/flash are reserved for explicit full-graphic scenes and must never hide a weak cut.
 - Chrome: small topic label top-left; STEP pill only for real sequences.
-- Hook lands under 2 seconds; something new every 0.5–1.5 seconds; takeaway holds about 1.5 seconds.
+- Hook lands under 2 seconds; something new every 0.5–1.5 seconds in full-graphic scenes, or every 1.5–2.5 seconds over footage; takeaway holds about 1.5–2 seconds.
 
 ## Sound
 
